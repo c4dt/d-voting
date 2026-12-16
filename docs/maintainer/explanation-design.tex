@@ -1,0 +1,191 @@
+\chapter{State, Data Flow, and Design Boundaries}
+\label{chap:explanation-design}
+
+This chapter explains how the current implementation connects form state, transactions, ballots, roles, and stored data. It gives maintenance reasons for those boundaries. It does not explain DKG or shuffle protocols. It does not assess security.
+
+\section{Contract State and Operational Progress}
+
+The contract status describes stored form progress. It does not describe transaction delivery or DKG actor progress. The API assigns numeric values in three independent domains. Keep those domains separate in clients, metrics, and logs. See \Cref{sec:api-status-domains}.
+
+\Cref{fig:form-state-flow} shows direct writes on the ordinary result path. It omits cancellation and deletion to keep the result path visible. The complete guards appear in \Cref{tab:form-transitions}.
+
+\begin{figure}[htbp]
+\centering
+\small
+\begin{tikzpicture}[node distance=17mm and 20mm]
+  \node[terminal,minimum width=30mm] (create) {Create form};
+  \node[state,below=10mm of create,minimum width=30mm] (initial) {\texttt{Initial}\\0};
+  \node[state,right=of initial,minimum width=30mm] (open) {\texttt{Open}\\1};
+  \node[state,right=of open,minimum width=30mm] (closed) {\texttt{Closed}\\2};
+  \node[state,below=22mm of closed,minimum width=35mm] (shuffled) {\texttt{ShuffledBallots}\\3};
+  \node[state,left=of shuffled,minimum width=35mm] (shares) {\texttt{PubSharesSubmitted}\\4};
+  \node[state,left=of shares,minimum width=35mm] (result) {\texttt{ResultAvailable}\\5};
+
+  \draw[flow] (create) -- (initial);
+  \draw[flow] (initial) -- node[above,font=\scriptsize]{open} (open);
+  \draw[flow] (open) -- node[above,font=\scriptsize]{close} (closed);
+  \draw[flow] (open) edge[loop above] node[font=\scriptsize]{cast vote: no status change} (open);
+  \draw[flow] (closed) -- node[right,font=\scriptsize,align=center]{shuffle count reaches\\stored threshold} (shuffled);
+  \draw[flow] (shuffled) -- node[below,font=\scriptsize,align=center]{public-share count reaches\\stored threshold} (shares);
+  \draw[flow] (shares) -- node[below,font=\scriptsize]{combine shares} (result);
+\end{tikzpicture}
+\caption{Direct contract-status writes on the ordinary result path}
+\label{fig:form-state-flow}
+\end{figure}
+
+The open command requires an existing DKG actor and a usable public key. That dependency does not add a DKG value to the contract status enum. The frontend defines additional interface values such as \texttt{Initialized} and \texttt{Setup}. Those values coordinate controls and DKG actor queries. See \Cref{sec:web-component-data-flow}.
+
+Creation stores the current roster and its computed shuffle threshold in the form. Later shuffle and public-share transitions use those stored values. A later change to the global roster does not rewrite the form's captured values. See \path{contracts/evoting/evoting.go}:127--142 and \path{contracts/evoting/types/election.go}:100--115.
+
+Each shuffle submission occurs while the form remains \texttt{Closed}. The threshold submission changes it to \texttt{ShuffledBallots}. Public-share submissions follow the same pattern. The threshold submission changes the form to \texttt{PubSharesSubmitted}. The status guard rejects later submissions in that phase.
+
+\subsection{Votes, Counts, and Repeat Votes}
+
+A vote changes ballot storage without changing form status. The voter must appear in the form's voter list. The ballot must contain exactly \texttt{ChunksPerBallot()} encrypted pairs. See \path{contracts/evoting/evoting.go}:269--321.
+
+A repeat vote from the same voter replaces the stored ciphertext. It does not append a second voter entry. However, \texttt{BallotCount} increments for every accepted cast transaction. This count can exceed the number of unique voters.
+
+The close guard checks \texttt{BallotCount > 1}. It therefore checks accepted cast transactions rather than unique voters. Maintain this distinction when you change close validation, result displays, or metrics. See \Cref{tab:form-status-values} and \path{contracts/evoting/types/suffragia.go}:38--49.
+
+\subsection{Cancellation and Deletion Are Different Exits}
+
+An owner or admin can invoke cancellation without a current-status guard. The command stores \texttt{Canceled}. This permission does not imply that every frontend state exposes a cancel control. The UI and contract have different control conditions.
+
+An owner or admin can also invoke deletion without a current-status guard. Deletion removes the main form value and its metadata identifier. It has no successor status because the form read value no longer exists.
+
+Deletion does not explicitly remove ballot blocks, DKG actor data, or metric label series. Include those objects when you design complete retirement behavior. See \Cref{chap:reference-core} for storage keys and deletion scope.
+
+\section{Transaction Submission and Observation}
+
+A transaction-based proxy operation has two observation points. The initial response reports local pool submission. A later poll reports inclusion or rejection. The contract applies its command guards during execution after inclusion in a block result.
+
+\Cref{fig:transaction-flow} separates these events. A create response also contains the form ID but no transaction \texttt{Status} field. Other transaction responses expose \texttt{Status} and \texttt{Token} directly.
+
+\begin{figure}[htbp]
+\centering
+\small
+\begin{tikzpicture}[
+  node distance=9mm and 17mm,
+  decision/.style={diamond,aspect=2.2,draw=blue!45!black,fill=blue!6,align=center,inner sep=1mm}
+]
+  \node[terminal,minimum width=91mm] (submit) {Client or backend submits a transaction-based operation};
+  \node[component,minimum width=91mm,below=of submit] (pool) {Proxy processes the request and adds the transaction to the local pool};
+  \node[component,minimum width=91mm,below=of pool] (initial) {Initial HTTP response returns the token and any operation-specific fields};
+  \node[component,minimum width=91mm,below=of initial] (poll) {GET the current token from the transaction-status route};
+  \node[component,minimum width=91mm,below=of poll] (response) {Proxy checks later block results and returns a fresh signed token};
+  \node[decision,below=12mm of response,minimum width=30mm] (status) {Returned\\status};
+  \node[terminal,below left=18mm and 12mm of status,minimum width=35mm] (included) {\texttt{Included = 1}\\Contract execution accepted};
+  \node[terminal,below right=18mm and 12mm of status,minimum width=35mm] (rejected) {\texttt{Rejected = 2}\\Rejected block result\\or literal expiry};
+  \node[component,below=50mm of status,minimum width=43mm] (unknown) {\texttt{Unknown = 0}\\Replace the pending token};
+
+  \draw[flow] (submit) -- (pool);
+  \draw[flow] (pool) -- (initial);
+  \draw[flow] (initial) -- (poll);
+  \draw[flow] (poll) -- (response);
+  \draw[flow] (response) -- (status);
+  \draw[flow] (status) -| node[above,font=\scriptsize,pos=0.25]{accepted} (included);
+  \draw[flow] (status) -| node[above,font=\scriptsize,pos=0.25]{rejected} (rejected);
+  \draw[flow] (status) -- node[right,font=\scriptsize]{not final} (unknown);
+  \draw[flow] (unknown.east) -- node[below,font=\scriptsize]{poll with replacement} ++(48mm,0) |- (poll.east);
+\end{tikzpicture}
+\caption{Transaction submission and token-replacement flow}
+\label{fig:transaction-flow}
+\end{figure}
+
+Every poll creates a new timestamp and signature in the returned token. A client must replace its pending token after every response. A final-status token cannot start another poll. The handler accepts only embedded status zero for a new check. See \Cref{sec:api-transactions}.
+
+Included and rejected results both use HTTP 200. Rejection therefore requires application-level handling. A rejected transaction result or the literal expiry condition produces status 2. The frontend resolves its transaction promise for inclusion and throws \texttt{Transaction Rejected} for rejection.
+
+\subsection{Service Calls Do Not Share One Completion Model}
+
+DKG actor setup uses the signed service endpoint but starts its work in a goroutine. The empty initial response does not report final actor status. Query the actor status. Inspect relevant logs.
+
+Public-share computation uses the same endpoint family but calls its operation synchronously. An empty successful response means that the call returned without an error. The participating DKG handlers still submit their own transactions and watch their results.
+
+The direct shuffle endpoint also returns an empty successful body. It does not return a transaction token. The participant shuffle handlers submit contract transactions and watch their execution. The frontend polls form status after these service actions rather than using a service response token.
+
+These behaviors prevent one generic completion rule from covering every route. Maintain the exact distinctions in \Cref{sec:api-routes,chap:reference-core}.
+
+\section{Ballot Representation and Storage Flow}
+
+The configuration determines the maximum plaintext ballot size. Creation stores that size as \texttt{Form.BallotSize}. The decoder expects one encoded answer per question on a separate line. Select, rank, and text answers use their own field notation.
+
+The browser adds padding when the encoded ballot is smaller than \texttt{BallotSize}. It divides the encoded text into the expected number of chunks. Each chunk contains at most 29 bytes. It encrypts every chunk into one K/C pair. See \path{web/frontend/src/pages/ballot/components/VoteEncode.tsx}:8--69 and \path{web/frontend/src/pages/ballot/components/VoteEncrypt.tsx}:4--20.
+
+\Cref{fig:ballot-data-flow} shows the data representations rather than protocol internals. The API and storage reference chapters define the serialized fields.
+
+\begin{figure}[htbp]
+\centering
+\small
+\begin{tikzpicture}[node distance=9mm]
+  \node[terminal,minimum width=91mm] (answers) {Select, rank, and text answers};
+  \node[component,minimum width=91mm,below=of answers] (encode) {Encode one question per line and pad to the stored ballot size};
+  \node[component,minimum width=91mm,below=of encode] (chunks) {Split into the expected number of chunks with at most 29 bytes each};
+  \node[component,minimum width=91mm,below=of chunks] (pairs) {Create one encrypted K/C pair for each chunk};
+  \node[store,minimum width=65mm,below=of pairs] (suffragia) {Suffragia ballot blocks\\Latest ciphertext per voter};
+  \node[store,minimum width=65mm,below=of suffragia] (results) {Shuffle outputs, public shares,\\and decrypted result data};
+
+  \draw[flow] (answers) -- (encode);
+  \draw[flow] (encode) -- (chunks);
+  \draw[flow] (chunks) -- (pairs);
+  \draw[flow] (pairs) -- node[right,font=\scriptsize]{accepted cast transaction} (suffragia);
+  \draw[flow] (suffragia) -- node[right,font=\scriptsize]{later lifecycle commands} (results);
+\end{tikzpicture}
+\caption{Ballot representations through the current application flow}
+\label{fig:ballot-data-flow}
+\end{figure}
+
+Suffragia ballot blocks retain ciphertexts by voter. Form reconstruction selects the latest ciphertext for each voter. Shuffle commands consume reconstructed ballots during round zero. Later rounds consume the preceding shuffle output.
+
+Public-share commands operate on the final shuffle dimensions. The combine command stores decrypted ballots and changes the status. The code logs a ballot decoding error during combination. The current code still stores the ballot value and sets \texttt{ResultAvailable}. Result consumers must recognize that behavior. See \path{contracts/evoting/evoting.go}:701--780.
+
+The current Go rank decoder accepts values from zero up to but excluding \texttt{MaxN}. An empty rank entry becomes -1. Older ballot documentation describes an inclusive upper bound. Use the decoder when you change validation or result parsing. See \path{contracts/evoting/types/ballots.go}:550--586.
+
+\section{Identity and Role Boundaries}
+
+One user can encounter several role mechanisms during a single operation. Each mechanism answers a different question:
+
+\begin{description}[style=nextline]
+  \item[React route guards] Decide whether the browser renders a route or control.
+  \item[Express sessions] Supply the authenticated identity used by backend controllers.
+  \item[Casbin policies] Control selected backend authorization and user-policy operations.
+  \item[DELA global roles] Identify admins and operators in contract storage.
+  \item[DELA form roles] Identify owners and voters in one form.
+  \item[Roster node keys] Authorize service-generated shuffle and public-share submissions under command guards.
+\end{description}
+
+The backend adds the acting identity before it signs most direct mutations. The direct proxy verifies the request envelope. The contract later evaluates its own identity and state guards. A successful backend relay therefore does not replace contract authorization.
+
+The generic DELA forwarding path does not call Casbin enforcement. Specific authorization and user-policy controllers do call it. LMDB proxy writes use their own middleware and DELA admin data. Do not describe all backend routes as one uniform policy path. See \Cref{sec:web-role-mechanisms,sec:web-persistent-state}.
+
+Keep these boundaries when you add a page or command. Update the rendering rule, backend policy, direct identity field, and contract guard only where each applies. Test each boundary that the new operation crosses.
+
+\section{Persistence and Change Consequences}
+
+The form value links configuration, roster, threshold, status, role arrays, ballot-block references, shuffle instances, public shares, and results. A contract command can change several of those fields in one execution. Read the complete command before changing a status transition.
+
+The metadata collection supports form listing. It is separate from each main form value. Deletion updates both the main value and metadata entry. Other operational artifacts require separate lifecycle decisions.
+
+The browser, backend, and node also own different runtime state. Backend sessions disappear when the in-memory store disappears. LMDB proxy mappings and PostgreSQL policies have separate persistent volumes. Node chain and application storage uses the node data volume. See \Cref{chap:explanation-architecture} for the storage topology.
+
+A node restart restores DKG actor records. The current code does not persist the actor status field with those records. The restored actor reports \texttt{Initialized}. A client must not infer restored setup completion from the public key alone without considering this source behavior.
+
+No automatic backup or restore procedure appears in the inspected source. The procedures in this manual preserve or remove existing volumes. They do not constitute a backup system. Add a separate procedure before claiming backup support. Test that procedure before claiming backup support.
+
+\section{Maintenance Rules That Preserve Current Behavior}
+
+Apply these design rules when you extend the implementation:
+
+\begin{enumerate}
+  \item Keep form, transaction, DKG actor, and frontend-only status values distinct.
+  \item Separate initial pool submission from contract execution results.
+  \item Replace the transaction token after every poll.
+  \item Preserve exact JSON capitalization and base64 variants.
+  \item Inspect the route-specific empty response or token behavior.
+  \item Check every applicable role boundary only where that boundary exists.
+  \item Update ballot producers and parsers together when answer encoding changes.
+  \item Inspect all linked storage when you add deletion or retention behavior.
+  \item Update older documentation when the implementation deliberately changes a described contract.
+\end{enumerate}
+
+These rules describe compatibility with this source snapshot. They do not assert that every current behavior is an ideal design. Record an intentional behavior change in the code, tests, API reference, and migration procedure.

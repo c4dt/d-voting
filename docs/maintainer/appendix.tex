@@ -1,0 +1,166 @@
+\chapter{Glossary, Source Map, and Verification Limits}
+\label{chap:maintainer-appendix}
+
+\section{Project Glossary}
+
+Use these terms consistently in source comments, maintenance notes, and support requests. Existing source identifiers retain their original spelling and capitalization.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.24\textwidth}>{\raggedright\arraybackslash}p{0.68\textwidth}@{}}
+\caption{Maintainer glossary}
+\label{tab:maintainer-glossary}\\
+\toprule
+Term & Project meaning \\
+\midrule
+\endfirsthead
+\toprule
+Term & Project meaning \\
+\midrule
+\endhead
+Actor & An operational service object. DKG actors belong to forms. The current shuffle actor belongs to the node. \\
+Admin & A DELA global application role stored in the admin list. This role differs from a Casbin subject or a React rendering flag. \\
+Ballot & An answer representation that changes form during encoding, encryption, storage, shuffling, and result combination. \\
+Ballot block & Persistent Suffragia data that contains encrypted votes. Form reconstruction selects the latest ciphertext for each voter. \\
+Backend & The Express application below \path{web/backend/}. It supplies sessions, selected authorization operations, proxy mappings, and signed DELA relay requests. \\
+Casbin & The backend policy engine. PostgreSQL stores its rules in this implementation. It does not replace DELA contract permissions. \\
+Configuration & The form definition that contains the title, subjects, questions, and additional information. It determines the ballot size. \\
+DARC & The DELA access-control mechanism used during native contract execution. Application role checks follow its initial match. \\
+DELA & The blockchain dependency underlying the node. The root module selects the C4DT forks of DELA and DELA Apps. \\
+DKG & Distributed key generation. This manual documents actor creation, setup, status, and public-share calls without explaining the protocol. \\
+DKG actor status & The operational status of one DKG actor. Its numeric values do not belong to the contract form-status domain. \\
+Express session & Server-side login state in the backend memory store. It is distinct from MSW identity state and persistent proxy or policy data. \\
+Form & The voting object that older documents and some source files call an election. The contract stores its configuration, roles, status, and operational data. \\
+Form ID & The hexadecimal SHA-256 value derived from the transaction ID that creates the form. \\
+Frontend & The React application below \path{web/frontend/}. It reads public DELA data and sends most mutations through Express. \\
+K/C pair & One encrypted ballot chunk in the HTTP vote request. The browser creates one pair for every chunk. \\
+LMDB & The backend store for mappings between DELA node addresses and proxy URLs. The path uses \texttt{DB\_PATH} followed by \texttt{proxies}. \\
+Memorystore & The in-memory Express session store used by the current backend. It prunes expired sessions every 24 hours. \\
+Metadata collection & The contract value that contains form identifiers for list operations. It is separate from the main value of each form. \\
+minogrpc & The DELA networking implementation constructed by the node builder. \\
+Native contract & The Go evoting contract registered with native transaction execution. Its commands apply form and role changes. \\
+Operator & A DELA global application role that can create forms. It is not the same as a form owner or a roster node. \\
+Owner & A per-form application role. Owners can perform editor operations under command-specific guards. Admins also pass the common editor check. \\
+PostgreSQL & The database used by Sequelize and Casbin for backend policy rules. \\
+Proxy & The HTTP interface exposed by a Go node. The direct DELA API and the browser-facing Express API are different interfaces. \\
+Proxy mapping & An LMDB association between a DELA node address and its HTTP proxy URL. \\
+Public share & Operational data submitted by roster participants after shuffling. This manual describes its command and status effects without protocol internals. \\
+Roster & The set of participants captured in a form at creation. The same creation path stores the corresponding shuffle threshold. \\
+SCIPER & The six-digit user identifier used by the application and its role lists. \\
+Shuffle & The operational form phase that consumes ballots after close. This manual does not describe cryptographic shuffle mechanisms. \\
+Signed request envelope & The ordinary POST and PUT JSON object with \texttt{Payload} and \texttt{Signature}. DELETE uses a different scheme. \\
+Suffragia & The project name for ballot-block storage and reconstruction associated with a form. \\
+Transaction status & The polling result for one transaction. Zero means Unknown, one means Included, and two means Rejected. \\
+Transaction token & The signed base64url value used to poll transaction progress. Every response supplies a replacement token. \\
+Voter & A per-form application role whose identifier appears in the form voter array. The contract checks this membership for a cast transaction. \\
+\end{longtable}
+
+\section{Authoritative Source Map}
+
+Use executable source as the primary description of current behavior. \Cref{tab:source-map} locates the first inspection points for each maintenance area. The detailed chapters contain line-specific references for snapshot \sourcesnapshot{}.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.22\textwidth}>{\raggedright\arraybackslash}p{0.46\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}@{}}
+\caption{Primary implementation map}
+\label{tab:source-map}\\
+\toprule
+Area & Primary source & Manual location \\
+\midrule
+\endfirsthead
+\toprule
+Area & Primary source & Manual location \\
+\midrule
+\endhead
+Node construction & \path{cli/dvoting/mod.go}, \path{cli/cosipbftcontroller/mod.go}, and \path{cli/postinstall/mod.go} & \Cref{chap:reference-core,chap:explanation-architecture} \\
+Contract dispatch and commands & \path{contracts/evoting/mod.go} and \path{contracts/evoting/evoting.go} & \Cref{chap:reference-core,chap:explanation-design} \\
+Form and ballot types & \path{contracts/evoting/types/} & \Cref{chap:reference-core} and the API format reference \\
+Direct HTTP routes & \path{contracts/evoting/controller/action.go} and the DKG and shuffle controller actions & \Cref{sec:api-routes} \\
+Direct HTTP behavior & \path{proxy/}, including \path{proxy/types/} and \path{proxy/txnmanager/} & \Cref{chap:reference-api} \\
+DKG operations & \path{services/dkg/pedersen/} & \Cref{chap:reference-core}, operational sections only \\
+Shuffle operations & \path{services/shuffle/neff/} & \Cref{chap:reference-core}, operational sections only \\
+Browser routes and data flow & \path{web/frontend/src/layout/App.tsx}, \path{web/frontend/src/index.tsx}, and \path{web/frontend/src/components/utils/} & \Cref{chap:reference-web} \\
+Form lifecycle controls & \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx} & \Cref{sec:web-component-data-flow} and the operations guides \\
+Ballot encoding & \path{web/frontend/src/pages/ballot/components/} and \path{contracts/evoting/types/ballots.go} & \Cref{chap:explanation-design} \\
+Backend routes and sessions & \path{web/backend/src/Server.ts}, \path{web/backend/src/session.ts}, and \path{web/backend/src/controllers/} & \Cref{chap:reference-web} \\
+Backend policy state & \path{web/backend/src/authManager.ts}, \path{web/backend/src/model.conf}, and \path{web/backend/src/migration.sql} & \Cref{sec:web-role-mechanisms,sec:web-persistent-state} \\
+Container environment & \path{docker-compose/docker-compose.yml} and \path{scripts/run_docker.sh} & Tutorials and operations guides \\
+Host environment & \path{scripts/run_local.sh}, \path{scripts/local_vars.sh}, and \path{scripts/local_proxies.sh} & Operations guides \\
+Go checks & \path{Makefile}, \path{integration/}, and \path{.github/workflows/go_*.yml} & \Cref{chap:reference-testing} \\
+Web checks & Both web package manifests, \path{web/frontend/playwright.config.ts}, and web lint workflows & \Cref{chap:reference-testing} \\
+HTTP system tests & \path{scripts/system-tests/} & \Cref{chap:reference-testing} \\
+Release and image behavior & \path{.github/workflows/releases.yml} and \path{.github/workflows/build-docker.yml} & \Cref{chap:reference-testing} \\
+\end{longtable}
+
+\section{Older Documentation and Precedence}
+
+Older documents remain useful for historical context and local notation. Do not copy their interface details without a source comparison. \Cref{tab:legacy-documents} identifies conflicts found in this snapshot.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.64\textwidth}@{}}
+\caption{Older documents that require a current-source comparison}
+\label{tab:legacy-documents}\\
+\toprule
+Document & Current-source qualification \\
+\midrule
+\endfirsthead
+\toprule
+Document & Current-source qualification \\
+\midrule
+\endhead
+\path{docs/api.md} & Contains obsolete paths, identity omissions, incorrect service responses, mixed status domains, and token-description errors. See \Cref{sec:api-doc-differences}. \\
+\path{docs/msg_sig.md} & Broadly describes the ordinary signed envelope. It does not replace the exact encoding rules or the GET, DELETE, and OPTIONS exceptions. \\
+\path{docs/ballot_encoding.md} & Describes the plaintext notation and chunk model. Its inclusive rank upper bound differs from the current Go parser. \\
+\path{docs/frontend_doc.md} & Describes older Tequila login, session, role, and development-proxy behavior. Current source uses Microsoft Entra or development login. \\
+\path{web/README.md} & Contains an older host Node.js version and an absent frontend unit-test directory. Its mock-selection command remains relevant. \\
+\path{web/backend/README.md} & Names an older environment location for the backend database. The current start script loads \path{web/backend/config.env}. \\
+\path{README.docker.md} & Some prose phase names differ from executable helper subcommands. Use \path{scripts/run_docker.sh} for direct invocation. \\
+\path{AGENTS.md} and root \path{README.md} & Supply guidance and background. Do not let broad test descriptions replace the current test files and workflow definitions. \\
+\end{longtable}
+
+Code and executable scripts take precedence for this manual. Generated documentation must not silently preserve an older behavior after an intentional implementation change.
+
+\section{Verification Limits of This Manual}
+
+Source inspection and text-level checks support this manual. The documentation task did not compile the LaTeX sources. It did not install dependencies. It did not build the project. It did not execute tests, setup scripts, reset scripts, or system-test scripts.
+
+Consequently, the manual makes these limited claims:
+
+\begin{itemize}
+  \item Source paths and line references identify the inspected implementation at \sourcesnapshot{}.
+  \item Commands document current entry points and their source-defined effects.
+  \item Configuration and route declarations define the expected access points.
+  \item Destructive warnings describe operations found in the scripts.
+  \item TikZ figures simplify implementation structure and data flow.
+  \item The text applies ASD-STE100 structural rules without claiming official dictionary certification.
+\end{itemize}
+
+These claims do not certify runtime compatibility among the declared toolchain versions. They do not certify successful deployment, test passage, diagram rendering, or document layout. They do not provide a security assessment.
+
+\section{Verification After a Documentation Change}
+
+Use a separate verification task when you need runtime claims or a rendered document. Record the exact source revision and every command that you execute.
+
+For a documentation-only change:
+
+\begin{enumerate}
+  \item Check every changed source path against the current revision.
+  \item Update line references after relevant source edits.
+  \item Check that every \path{main.tex} input exists.
+  \item Check every internal reference against a unique label.
+  \item Inspect braces, environments, table rows, listings, and TikZ syntax.
+  \item Compile outside this constrained task when you need a rendered artifact.
+  \item Inspect the rendered page layout after compilation.
+\end{enumerate}
+
+For an implementation change, also select the applicable checks in \Cref{chap:reference-testing}. Distinguish executed checks from source inspection in the review description. Identify skipped scenarios and external service dependencies.
+
+\section{Keep the Snapshot Current}
+
+When code changes alter documented behavior, update \verb|\sourcesnapshot| in \path{docs/maintainer/preamble.tex}. Update the source date in \path{docs/maintainer/main.tex}. Recheck line references in every affected chapter.
+
+Update the four Diátaxis parts according to their purposes:
+
+\begin{description}[style=nextline]
+  \item[Tutorials] Change the guided first-use path when initialization or mocked exploration changes.
+  \item[How-to guides] Change task sequences when commands, prerequisites, or operational effects change.
+  \item[Reference] Change exact values, routes, schemas, configuration consumers, tests, and source locations.
+  \item[Explanation] Change component boundaries, state diagrams, and data-flow descriptions when their relationships change.
+\end{description}
+
+Keep protocol explanations and security analysis outside this manual. Link to a separately maintained document if the project later supplies that material.

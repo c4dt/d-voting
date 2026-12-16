@@ -1,0 +1,500 @@
+\chapter{Core node and contract reference}
+\label{chap:reference-core}
+
+This chapter describes the Go node, native contract, operational services, persistent state, and metrics. Source references describe snapshot \sourcesnapshot{}.
+
+\begin{note}
+This chapter uses \emph{form} for the voting object. Some source filenames retain \emph{election}. The main examples are \path{contracts/evoting/types/election.go}, \path{proxy/election.go}, and \path{proxy/types/election.go}. Those files define or expose types named \texttt{Form}, \texttt{CreateFormRequest}, and \texttt{GetFormResponse}. See \path{contracts/evoting/types/election.go:65-122} and \path{proxy/types/election.go:7-94}.
+\end{note}
+
+\section{Core repository layout}
+
+Table~\ref{tab:core-layout} locates the main implementation areas. Paths are relative to the repository root.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.31\textwidth}>{\raggedright\arraybackslash}p{0.36\textwidth}>{\raggedright\arraybackslash}p{0.25\textwidth}@{}}
+\caption{Core implementation layout}
+\label{tab:core-layout}\\
+\toprule
+\textbf{Path} & \textbf{Responsibility} & \textbf{Representative source} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Path} & \textbf{Responsibility} & \textbf{Representative source} \\
+\midrule
+\endhead
+\path{mod.go} & Declares build information and the shared Prometheus collector list. & \path{mod.go:5-31} \\
+\path{cli/dvoting/} & Defines the process entry point and component builder. & \path{cli/dvoting/mod.go:54-98} \\
+\path{cli/cosipbftcontroller/} & Defines ordering commands, startup, persistence, and shutdown. & \path{cli/cosipbftcontroller/mod.go:64-239} \\
+\path{cli/postinstall/} & Defines optional proxy, handler, shuffle, and metrics initialization. & \path{cli/postinstall/mod.go:38-177} \\
+\path{contracts/evoting/} & Implements native dispatch and all form commands. & \path{contracts/evoting/mod.go:214-320} \\
+\path{contracts/evoting/types/} & Defines forms, transactions, ballot blocks, and role lists. & \path{contracts/evoting/types/election.go:65-122} \\
+\path{contracts/evoting/controller/} & Defines e-voting CLI actions and HTTP handler registration. & \path{contracts/evoting/controller/mod.go:23-77} \\
+\path{services/dkg/pedersen/} & Implements per-form DKG actors, persistence, CLI, and handlers. & \path{services/dkg/pedersen/controller/mod.go:42-163} \\
+\path{services/shuffle/neff/} & Implements the node-wide shuffle service and its actor. & \path{services/shuffle/neff/mod.go:44-186} \\
+\path{proxy/} & Implements public and signed HTTP operations for forms and services. & \path{proxy/election.go:85-296} \\
+\path{metrics/} & Defines Prometheus HTTP exposition and server shutdown. & \path{metrics/controller/mod.go:19-57} \\
+\bottomrule
+\end{longtable}
+
+\section{Process startup and component injection}
+
+\subsection{Entry point and builder}
+
+The \texttt{main} function calls \texttt{run(os.Args)}. It prints a returned error with \texttt{fmt.Printf}. The \texttt{run} function registers JSON serialization before it builds the node. See \path{cli/dvoting/mod.go:54-89}.
+
+The builder receives these components:
+\begin{itemize}
+  \item the key-value database and \texttt{minogrpc} networking.
+  \item CoSiPBFT ordering and Pedersen DKG.
+  \item the signed transaction manager and gossip transaction pool.
+  \item DARC access control and the HTTP proxy.
+  \item Neff shuffle and the e-voting contract.
+  \item DELA GAPI, metrics, and post-install controllers.
+\end{itemize}
+
+The injection list appears in \path{cli/dvoting/mod.go:70-89}. The process calls \texttt{Build} and \texttt{app.Run} at \path{cli/dvoting/mod.go:91-98}.
+
+\begin{important}
+The entry point prints a run error but does not explicitly return a failing process status. Check the process result in operational automation. See \path{cli/dvoting/mod.go:54-59}.
+\end{important}
+
+\subsection{Ordering startup}
+
+The ordering controller loads or creates \path{config/private.key}. It constructs signing, native execution, DARC access, roster and value contracts, signed transactions, and the gossip pool. It also constructs Merkle-tree storage and disk stores for genesis and blocks.
+
+The controller loads persisted chain state before it constructs CoSiPBFT. It injects ordering, CoSi, pool, validation, execution, access, blocks, and the roster factory. See \path{cli/cosipbftcontroller/mod.go:109-195} and \path{cli/cosipbftcontroller/mod.go:226-239}.
+
+Shutdown closes ordering before it closes the transaction pool. See \path{cli/cosipbftcontroller/mod.go:200-223}.
+
+\subsection{DKG and native-contract startup}
+
+The Pedersen controller resolves networking, execution, access, CoSi, pool, roster, ordering, database, and signer dependencies. It constructs Pedersen and restores actors with \texttt{ReadActors}. It then injects DKG and registers the e-voting native contract. See \path{services/dkg/pedersen/controller/mod.go:80-163}.
+
+The e-voting controller does not register the native contract during ordinary startup. Its \texttt{OnStart} and \texttt{OnStop} methods return without work. See \path{contracts/evoting/controller/mod.go:69-77}.
+
+\subsection{Shuffle service and actor startup}
+
+Ordinary shuffle startup constructs and injects \texttt{NeffShuffle}. It resolves networking, ordering, pool, disk blocks, form factory, and the node signer. It does not create the injectable shuffle \texttt{Actor}. See \path{services/shuffle/neff/controller/mod.go:55-104}.
+
+The \texttt{shuffle init} action creates the actor. This action loads the selected signer, constructs a signed transaction manager, calls \texttt{Listen}, and injects the actor. Enabled post-install also initializes shuffle with \path{config/private.key}. See \path{services/shuffle/neff/controller/action.go:32-62} and \path{cli/postinstall/mod.go:64-89}.
+
+\begin{important}
+E-voting HTTP registration resolves the shuffle \texttt{Actor}. Construction of \texttt{NeffShuffle} alone does not satisfy this dependency. Initialize the actor before e-voting handler registration. See \path{contracts/evoting/controller/action.go:81-213}.
+\end{important}
+
+\subsection{Post-install startup}
+
+Post-install defines the start flags in Table~\ref{tab:postinstall-flags}. Both listen defaults select an ephemeral port on the loopback interface. See \path{cli/postinstall/mod.go:23-24} and \path{cli/postinstall/mod.go:38-61}.
+
+\begin{table}[htbp]
+\centering
+\caption{Post-install start flags}
+\label{tab:postinstall-flags}
+\begin{tabular}{@{}llp{0.43\textwidth}@{}}
+\toprule
+\textbf{Flag} & \textbf{Default} & \textbf{Purpose} \\
+\midrule
+\texttt{--proxyaddr} & \texttt{127.0.0.1:0} & Sets the HTTP proxy listen address. \\
+\texttt{--promaddr} & \texttt{127.0.0.1:0} & Sets the Prometheus listen address. \\
+\texttt{--postinstall} & false & Enables post-install work. \\
+\texttt{--proxykey} & empty & Supplies the hex-encoded frontend public key. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Enabled post-install starts and injects the HTTP proxy. It waits for the proxy address. It registers e-voting handlers, DKG handlers, and shuffle handlers in that order. See \path{cli/postinstall/mod.go:91-161}. It then starts metrics at \texttt{/metrics}. See \path{cli/postinstall/mod.go:163-177}.
+
+E-voting registration resolves pool, ordering, blocks, validation, DKG, Mino, shuffle actor, proxy, and roster factory. It constructs the transaction manager and form proxy before route registration. See \path{contracts/evoting/controller/action.go:81-213}.
+
+\section{CLI reference}
+
+Table~\ref{tab:core-cli} lists the core command groups. The \texttt{dvoting} binary supplies these commands through node initializers.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.35\textwidth}>{\raggedright\arraybackslash}p{0.38\textwidth}>{\raggedright\arraybackslash}p{0.19\textwidth}@{}}
+\caption{Core CLI commands}
+\label{tab:core-cli}\\
+\toprule
+\textbf{Command} & \textbf{Action} & \textbf{Source} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Command} & \textbf{Action} & \textbf{Source} \\
+\midrule
+\endhead
+\texttt{ordering setup --member ...} & Creates a chain. The optional \texttt{--timeout} defaults to 20 seconds. & \path{cli/cosipbftcontroller/mod.go:64-82} \\
+\texttt{ordering export} & Prints node address and public key information. & \path{cli/cosipbftcontroller/mod.go:84-86} \\
+\texttt{ordering roster add --member ...} & Adds a roster member. The optional \texttt{--wait} waits for processing. & \path{cli/cosipbftcontroller/mod.go:88-104} \\
+\texttt{dkg init --formID ...} & Initializes a DKG actor for a hex form ID. & \path{services/dkg/pedersen/controller/mod.go:44-57} \\
+\texttt{dkg setup --formID ...} & Runs actor setup and prints the public key. & \path{services/dkg/pedersen/controller/mod.go:59-63}, \path{services/dkg/pedersen/controller/action.go:89-122} \\
+\texttt{dkg export} & Exports node address and public key information. & \path{services/dkg/pedersen/controller/mod.go:65-67} \\
+\texttt{dkg getPublicKey --formID ...} & Prints the public key for an existing actor. & \path{services/dkg/pedersen/controller/mod.go:69-72} \\
+\texttt{dkg registerHandlers} & Registers signed DKG proxy handlers. & \path{services/dkg/pedersen/controller/mod.go:74-76} \\
+\texttt{shuffle init --signer ...} & Creates and injects the shuffle actor. & \path{services/shuffle/neff/controller/mod.go:38-48} \\
+\texttt{shuffle registerHandlers} & Registers the signed shuffle proxy handler. & \path{services/shuffle/neff/controller/mod.go:50-52} \\
+\texttt{e-voting registerHandlers --signer ...} & Registers e-voting routes on the default proxy. & \path{contracts/evoting/controller/mod.go:25-39} \\
+\texttt{e-voting scenarioTest --secretkey ...} & Runs the scenario outside ordinary startup. Proxy defaults use ports 9080, 9081, and 9082. & \path{contracts/evoting/controller/mod.go:41-66} \\
+\texttt{metrics start} & Starts Prometheus exposition. The defaults are \texttt{127.0.0.1:9100} and \texttt{/metrics}. & \path{metrics/controller/mod.go:19-40} \\
+\bottomrule
+\end{longtable}
+
+Roster addition creates a view-change transaction. It starts transaction watching before pool submission. The export format is \texttt{base64(address):base64(publicKey)}. See \path{cli/cosipbftcontroller/action.go:97-127} and \path{cli/cosipbftcontroller/action.go:138-241}.
+
+\section{Native contract dispatch}
+
+Table~\ref{tab:contract-constants} gives the exact native contract constants. See \path{contracts/evoting/mod.go:61-90}.
+
+\begin{table}[htbp]
+\centering
+\caption{E-voting contract constants}
+\label{tab:contract-constants}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Item} & \textbf{Exact value} \\
+\midrule
+Contract UID & \texttt{EVOT} \\
+Contract name & \texttt{go.dedis.ch/dela.Evoting} \\
+Command argument & \texttt{evoting:command} \\
+Payload argument & \texttt{evoting:arg} \\
+Metadata key & \texttt{FormsMetadataKey} \\
+Admin logical list ID & \texttt{EVOTAdminList} \\
+Operator logical list ID & \texttt{EVOTOperatorList} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\texttt{NewCreds} uses credential command \texttt{all}. \texttt{RegisterContract} calls \texttt{exec.Set} with the contract name. See \path{contracts/evoting/mod.go:155-164}.
+
+Every execution first calls DARC \texttt{access.Match} with the transaction identity. The contract then requires \texttt{evoting:command} and dispatches its exact value. Unknown commands fail. See \path{contracts/evoting/mod.go:214-320}.
+
+Application checks follow the DARC check. These checks use global roles, form roles, or roster keys. DARC success alone does not grant an application role.
+
+The contract deserializes the command payload from \texttt{evoting:arg}. See \path{contracts/evoting/evoting.go:1321-1334}.
+
+\subsection{Native commands and payloads}
+
+The contract declares 17 commands at \path{contracts/evoting/mod.go:111-153}. Payload structures appear at \path{contracts/evoting/types/transactions.go:90-310} and \path{contracts/evoting/types/transactions.go:361-527}. Table~\ref{tab:native-commands} lists exact command names and payload fields.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.46\textwidth}>{\raggedright\arraybackslash}p{0.18\textwidth}@{}}
+\caption{Native contract commands and payloads}
+\label{tab:native-commands}\\
+\toprule
+\textbf{Command and payload} & \textbf{Main guards and effect} & \textbf{Implementation} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Command and payload} & \textbf{Main guards and effect} & \textbf{Implementation} \\
+\midrule
+\endhead
+\texttt{CREATE\_FORM}\newline\texttt{CreateForm\{Configuration, UserID\}} & Requires operator or admin. Validates configuration. Creates an \texttt{Initial} form. & \path{contracts/evoting/evoting.go:68-162} \\
+\texttt{OPEN\_FORM}\newline\texttt{OpenForm\{FormID, UserID\}} & Requires owner or admin, \texttt{Initial}, no current public key, and a usable DKG public key. Sets \texttt{Open}. & \path{contracts/evoting/evoting.go:206-266} \\
+\texttt{CAST\_VOTE}\newline\texttt{CastVote\{FormID, VoterID, Ballot\}} & Requires \texttt{Open}, a listed voter, and the expected chunk count. Stores the ballot without a status change. & \path{contracts/evoting/evoting.go:269-322} \\
+\texttt{CLOSE\_FORM}\newline\texttt{CloseForm\{FormID, UserID\}} & Requires owner or admin, \texttt{Open}, and \texttt{BallotCount > 1}. Sets \texttt{Closed}. & \path{contracts/evoting/evoting.go:538-586} \\
+\texttt{SHUFFLE\_BALLOTS}\newline\texttt{ShuffleBallots\{FormID, Round, ShuffledBallots, RandomVector, Proof, Signature, PublicKey, UserID\}} & Requires owner or admin, \texttt{Closed}, the next round, a distinct roster key, valid signed data, and at least two input ballots. Appends a shuffle. & \path{contracts/evoting/evoting.go:325-502} \\
+\texttt{REGISTER\_PUB\_SHARES}\newline\texttt{RegisterPubShares\{FormID, Index, Pubshares, Signature, PublicKey\}} & Requires \texttt{ShuffledBallots}, a roster key, valid signed data, matching dimensions, and unique key and index values. Appends public shares. & \path{contracts/evoting/evoting.go:590-698} \\
+\texttt{COMBINE\_SHARES}\newline\texttt{CombineShares\{FormID, UserID\}} & Requires owner or admin and \texttt{PubSharesSubmitted}. Stores \texttt{DecryptedBallots} and sets \texttt{ResultAvailable}. & \path{contracts/evoting/evoting.go:701-780} \\
+\texttt{CANCEL\_FORM}\newline\texttt{CancelForm\{FormID, UserID\}} & Requires owner or admin. Sets \texttt{Canceled} without a current-status guard. & \path{contracts/evoting/evoting.go:783-823} \\
+\texttt{DELETE\_FORM}\newline\texttt{DeleteForm\{FormID, UserID\}} & Requires owner or admin. Deletes the main form value and metadata ID without a current-status guard. & \path{contracts/evoting/evoting.go:826-863} \\
+\texttt{ADD\_ADMIN}\newline\texttt{AddAdmin\{TargetUserID, PerformingUserID\}} & Adds an admin. A missing list starts first-use initialization. & \path{contracts/evoting/evoting.go:866-923} \\
+\texttt{REMOVE\_ADMIN}\newline\texttt{RemoveAdmin\{TargetUserID, PerformingUserID\}} & Requires admin. Rejects removal of the final admin. & \path{contracts/evoting/evoting.go:923-941} \\
+\texttt{ADD\_OPERATOR}\newline\texttt{AddOperator\{TargetUserID, PerformingUserID\}} & Adds an operator. A missing list starts first-use initialization. & \path{contracts/evoting/evoting.go:942-969} \\
+\texttt{REMOVE\_OPERATOR}\newline\texttt{RemoveOperator\{TargetUserID, PerformingUserID\}} & Applies the operator-list management checks and removes the target. & \path{contracts/evoting/evoting.go:970-983} \\
+\texttt{ADD\_OWNER}\newline\texttt{AddOwner\{FormID, TargetUserID, PerformingUserID\}} & Applies form edit permission and adds an owner. & \path{contracts/evoting/evoting.go:1115-1220} \\
+\texttt{REMOVE\_OWNER}\newline\texttt{RemoveOwner\{FormID, TargetUserID, PerformingUserID\}} & Applies form edit permission and removes an owner. & \path{contracts/evoting/evoting.go:1115-1220} \\
+\texttt{ADD\_VOTER}\newline\texttt{AddVoter\{FormID, TargetUserID, PerformingUserID\}} & Applies form edit permission and adds a voter. & \path{contracts/evoting/evoting.go:1115-1220} \\
+\texttt{REMOVE\_VOTER}\newline\texttt{RemoveVoter\{FormID, TargetUserID, PerformingUserID\}} & Applies form edit permission and removes a voter. & \path{contracts/evoting/evoting.go:1115-1220} \\
+\bottomrule
+\end{longtable}
+
+\section{Form state reference}
+
+\subsection{Exact status values}
+
+The \texttt{types.Status} type uses \texttt{uint16}. Table~\ref{tab:form-status-values} gives all values from \path{contracts/evoting/types/election.go:26-44}.
+
+\begin{table}[htbp]
+\centering
+\caption{Form status values}
+\label{tab:form-status-values}
+\begin{tabular}{@{}rll@{}}
+\toprule
+\textbf{Value} & \textbf{Constant} & \textbf{Source meaning} \\
+\midrule
+0 & \texttt{Initial} & The form exists after creation. \\
+1 & \texttt{Open} & The form has its public key and accepts votes. \\
+2 & \texttt{Closed} & The form rejects new votes. \\
+3 & \texttt{ShuffledBallots} & The form has enough accepted shuffles. \\
+4 & \texttt{PubSharesSubmitted} & The form has enough accepted public shares. \\
+5 & \texttt{ResultAvailable} & The contract stored decrypted ballots. \\
+6 & \texttt{Canceled} & An authorized user canceled the form. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Transition guards}
+
+Table~\ref{tab:form-transitions} lists direct status writes. Other commands can change form data without changing status.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.20\textwidth}>{\raggedright\arraybackslash}p{0.23\textwidth}>{\raggedright\arraybackslash}p{0.32\textwidth}>{\raggedright\arraybackslash}p{0.17\textwidth}@{}}
+\caption{Direct form status transitions}
+\label{tab:form-transitions}\\
+\toprule
+\textbf{Operation} & \textbf{Status change} & \textbf{Required guards} & \textbf{Source} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Operation} & \textbf{Status change} & \textbf{Required guards} & \textbf{Source} \\
+\midrule
+\endhead
+\texttt{CREATE\_FORM} & None $\rightarrow$ \texttt{Initial} & Operator or admin. Valid configuration. Available roster. & \path{contracts/evoting/evoting.go:80-156} \\
+\texttt{OPEN\_FORM} & \texttt{Initial} $\rightarrow$ \texttt{Open} & Owner or admin. No current public key. Existing DKG actor. Successful \texttt{GetPublicKey}. & \path{contracts/evoting/evoting.go:218-260} \\
+\texttt{CLOSE\_FORM} & \texttt{Open} $\rightarrow$ \texttt{Closed} & Owner or admin. \texttt{BallotCount > 1}. & \path{contracts/evoting/evoting.go:550-580} \\
+\texttt{SHUFFLE\_BALLOTS} & \texttt{Closed} $\rightarrow$ \texttt{ShuffledBallots} & Accept a shuffle while \texttt{Closed}. Change status when instances reach \texttt{ShuffleThreshold}. & \path{contracts/evoting/evoting.go:347-350}, \path{contracts/evoting/evoting.go:474-489} \\
+\texttt{REGISTER\_PUB\_SHARES} & \texttt{ShuffledBallots} $\rightarrow$ \texttt{PubSharesSubmitted} & Accept public shares while \texttt{ShuffledBallots}. Change status when submissions reach \texttt{ShuffleThreshold}. & \path{contracts/evoting/evoting.go:601-608}, \path{contracts/evoting/evoting.go:673-685} \\
+\texttt{COMBINE\_SHARES} & \texttt{PubSharesSubmitted} $\rightarrow$ \texttt{ResultAvailable} & Owner or admin. Combination of stored public shares. & \path{contracts/evoting/evoting.go:713-779} \\
+\texttt{CANCEL\_FORM} & Any current status $\rightarrow$ \texttt{Canceled} & Owner or admin. No current-status guard. & \path{contracts/evoting/evoting.go:795-817} \\
+\texttt{DELETE\_FORM} & No successor status & Owner or admin. No current-status guard. Delete the main form value. & \path{contracts/evoting/evoting.go:838-860} \\
+\bottomrule
+\end{longtable}
+
+Creation captures the current roster in the form. It also captures \texttt{ShuffleThreshold = threshold.ByzantineThreshold(roster.Len())}. Later transitions use this stored threshold. See \path{contracts/evoting/evoting.go:127-142} and \path{contracts/evoting/types/election.go:100-115}.
+
+\begin{note}
+The DELA dependency implements \texttt{ByzantineThreshold}. This chapter does not infer a numeric fraction from its name. The root module selects the C4DT DELA fork at \path{go.mod:20-23}.
+\end{note}
+
+The status precondition stops further threshold submissions. A shuffle requires \texttt{Closed} before every append. Public shares require \texttt{ShuffledBallots} before every append. Submissions after the relevant transition fail the state guard.
+
+\subsection{Shuffle rounds and public-share submissions}
+
+Shuffle rounds start at zero. The required round equals \texttt{len(form.ShuffleInstances)}. Round zero reads reconstructed Suffragia ballots. Later rounds read the previous shuffle output. See \path{contracts/evoting/evoting.go:361-367} and \path{contracts/evoting/evoting.go:442-456}.
+
+Each accepted shuffle records output ballots, proof data, and the shuffler public key. A roster key cannot submit two accepted shuffles for one form. See \path{contracts/evoting/evoting.go:369-383} and \path{contracts/evoting/evoting.go:474-483}.
+
+Each public-share submission records shares, node public key, and index. The contract rejects a repeated key or index. It also checks share dimensions against the final shuffle. See \path{contracts/evoting/evoting.go:643-676}.
+
+\subsection{Ballot counting and repeat votes}
+
+\texttt{BallotCount} counts accepted cast transactions, including repeat votes. It does not count unique voters. See \path{contracts/evoting/types/election.go:82-88}.
+
+A Suffragia block replaces the ciphertext for an existing voter. It appends a ciphertext for a new voter. Form reconstruction retains the latest vote for each voter. See \path{contracts/evoting/types/suffragia.go:38-49} and \path{contracts/evoting/types/election.go:268-290}.
+
+\begin{important}
+The close guard requires more than one counted cast transaction. Repeat votes from one voter can satisfy this guard. Do not interpret the guard as a unique-voter requirement. See \path{contracts/evoting/evoting.go:568-570}.
+\end{important}
+
+\section{Roles and permissions}
+
+Application users use six-digit SCIPER identifiers. The contract converts these identifiers to integers for role-list storage. See \path{contracts/evoting/types/election.go:421-524}.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.20\textwidth}@{}}
+\caption{Application roles}
+\label{tab:application-roles}\\
+\toprule
+\textbf{Role} & \textbf{Storage} & \textbf{Main application rights} & \textbf{Source} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Role} & \textbf{Storage} & \textbf{Main application rights} & \textbf{Source} \\
+\midrule
+\endhead
+Admin & Global \texttt{AdminList} under \texttt{EVOTAdminList}. & Creates forms. Edits forms. Manages admins after initialization. & \path{contracts/evoting/evoting.go:890-941}, \path{contracts/evoting/evoting.go:1039-1082} \\
+Operator & Global \texttt{AdminList} under \texttt{EVOTOperatorList}. & Creates forms. Manages operators after initialization. & \path{contracts/evoting/evoting.go:942-983} \\
+Owner & Integer list in each \texttt{Form}. & Opens, closes, combines, cancels, deletes, and manages form roles. & \path{contracts/evoting/evoting.go:1001-1037}, \path{contracts/evoting/evoting.go:1115-1220} \\
+Voter & Integer list in each \texttt{Form}. & Casts votes while the form is \texttt{Open}. & \path{contracts/evoting/evoting.go:286-305} \\
+Roster node & Public key in the immutable form roster. & Submits signed shuffle and public-share transactions under their command guards. & \path{contracts/evoting/evoting.go:369-411}, \path{contracts/evoting/evoting.go:610-640} \\
+\bottomrule
+\end{longtable}
+
+The creator becomes the initial owner. Creation also initializes an empty voter list. See \path{contracts/evoting/evoting.go:117-142}.
+
+\texttt{canEditForm} grants edit permission to an owner or admin. The helper checks the form owner list and global admin list. See \path{contracts/evoting/evoting.go:1001-1013}.
+
+The first admin or operator addition initializes a missing list with \texttt{TargetUserID}. Later additions and removals perform role checks. The initialization path matches exact missing-list error strings. See \path{contracts/evoting/evoting.go:890-960} and \path{contracts/evoting/types/admin.go:98-124}.
+
+\section{DKG operational reference}
+
+This section describes actor lifecycle and transaction submission. It does not explain the cryptographic protocol.
+
+\subsection{DKG status values}
+
+The DKG interface defines the values in Table~\ref{tab:dkg-status-values}. See \path{services/dkg/mod.go:8-35}.
+
+\begin{table}[htbp]
+\centering
+\caption{DKG status values}
+\label{tab:dkg-status-values}
+\begin{tabular}{@{}rl@{}}
+\toprule
+\textbf{Value} & \textbf{Constant} \\
+\midrule
+0 & \texttt{Initialized} \\
+1 & \texttt{Setup} \\
+2 & \texttt{Failed} \\
+3 & \texttt{Dealing} \\
+4 & \texttt{Responding} \\
+5 & \texttt{Certifying} \\
+6 & \texttt{Certified} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Actor lifecycle}
+
+The operational sequence is:
+\begin{enumerate}
+  \item Each participating node calls \texttt{dkg init --formID ...}.
+  \item Each node calls \texttt{Listen} for the same form.
+  \item One actor calls \texttt{Setup} after every participant listens.
+  \item The open-form command obtains the public key from that actor.
+  \item After shuffle completion, \texttt{ComputePubshares} asks participants to submit public-share transactions.
+\end{enumerate}
+
+The interface specifies participant and setup roles at \path{services/dkg/mod.go:37-75}. The open-form dependency appears at \path{contracts/evoting/evoting.go:243-253}.
+
+\texttt{Listen} requires a stored form and no existing actor for the form. The actor map uses hex form IDs. Each actor uses a Mino segment named with the form ID. See \path{services/dkg/pedersen/mod.go:63-202}.
+
+Setup rejects a second call. It uses the roster stored in the form and checks agreement among returned public keys. Successful setup stores actor state and marks status \texttt{Setup}. See \path{services/dkg/pedersen/mod.go:233-371}.
+
+Public-key access requires completed setup. See \path{services/dkg/pedersen/mod.go:398-429}.
+
+The handler sets \texttt{Dealing}, \texttt{Responding}, \texttt{Certifying}, and \texttt{Certified} in memory. It persists distributed key, private share, and participant information. See \path{services/dkg/pedersen/handler.go:263-305}.
+
+\subsection{Public-share transaction flow}
+
+\texttt{ComputePubshares} streams requests to stored participants. Each participant handler requires form status \texttt{ShuffledBallots}. It constructs a signed \texttt{RegisterPubShares} transaction and watches its result. See \path{services/dkg/pedersen/mod.go:432-468} and \path{services/dkg/pedersen/handler.go:437-542}.
+
+The handler retries submission until acceptance or completion of the threshold. Signing and native argument construction appear at \path{services/dkg/pedersen/handler.go:831-890}. Transaction watching appears at \path{services/dkg/pedersen/handler.go:810-829}.
+
+The signed DKG routes are \texttt{POST /evoting/services/dkg/actors}, \texttt{GET /evoting/services/dkg/actors/\{formID\}}, and \texttt{PUT /evoting/services/dkg/actors/\{formID\}}. See \path{services/dkg/pedersen/controller/action.go:240-297}.
+
+PUT setup runs asynchronously and logs failures. Public-share computation runs synchronously and returns an HTTP error on failure. See \path{proxy/dkg.go:146-205}.
+
+\section{Shuffle operational reference}
+
+This section describes service calls and transaction flow. It does not explain the cryptographic protocol.
+
+Every participating node initializes the Shuffle service with \texttt{Listen}. One actor then calls \texttt{Shuffle(formID, userID)} after all participants listen. See \path{services/shuffle/mod.go:7-19}.
+
+The Neff service performs these operations:
+\begin{enumerate}
+  \item \texttt{Listen} creates the \texttt{shuffle} RPC.
+  \item A mutex serializes calls to \texttt{Shuffle}.
+  \item The service loads the form and its immutable roster.
+  \item The service places the local node first in participant order.
+  \item The service sends \texttt{StartShuffle} with form ID, user ID, and participant order.
+  \item The service waits until accepted shuffles reach \texttt{ShuffleThreshold}.
+\end{enumerate}
+
+See \path{services/shuffle/neff/mod.go:44-186}.
+
+The participant handler accepts \texttt{StartShuffle}. It requires \texttt{Closed} and a shuffle count below threshold. It constructs a \texttt{ShuffleBallots} transaction and watches inclusion and execution status. See \path{services/shuffle/neff/handler.go:60-150}.
+
+The transaction contains form ID, user ID, current round, proof, random vector, signature, and public key. See \path{services/shuffle/neff/handler.go:152-250}.
+
+The signed shuffle route is \texttt{PUT /evoting/services/shuffle/\{formID\}}. The proxy verifies the request and calls \texttt{Actor.Shuffle(formID, userID)}. See \path{services/shuffle/neff/controller/action.go:72-112} and \path{proxy/shuffle.go:34-80}.
+
+\section{Persistent state reference}
+
+\subsection{Storage keys and values}
+
+Table~\ref{tab:storage-keys} lists application-level keys. The ordering controller also maintains disk genesis and block stores. See \path{cli/cosipbftcontroller/mod.go:109-195}.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.23\textwidth}>{\raggedright\arraybackslash}p{0.31\textwidth}>{\raggedright\arraybackslash}p{0.20\textwidth}>{\raggedright\arraybackslash}p{0.18\textwidth}@{}}
+\caption{Application storage keys and values}
+\label{tab:storage-keys}\\
+\toprule
+\textbf{Data} & \textbf{Key} & \textbf{Value} & \textbf{Source} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Data} & \textbf{Key} & \textbf{Value} & \textbf{Source} \\
+\midrule
+\endhead
+Form & Raw bytes decoded from hex form ID. & Serialized \texttt{Form}. & \path{contracts/evoting/types/election.go:168-199} \\
+Form metadata & Literal \texttt{FormsMetadataKey}. & JSON \texttt{FormsMetadata} with hex IDs. & \path{contracts/evoting/evoting.go:164-201} \\
+Admin list & \texttt{SHA-256("EVOTAdminList")}. & Serialized \texttt{AdminList} of integer SCIPER values. & \path{contracts/evoting/types/admin.go:98-124} \\
+Operator list & \texttt{SHA-256("EVOTOperatorList")}. & Serialized \texttt{AdminList} of integer SCIPER values. & \path{contracts/evoting/types/admin.go:98-124} \\
+Ballot block & ID retained in \texttt{Form.SuffragiaIDs}. & Serialized \texttt{Suffragia}. & \path{contracts/evoting/types/election.go:211-266} \\
+DKG actor & Raw form ID in bucket \texttt{dkgmap}. & JSON from \texttt{Handler.MarshalJSON}. & \path{services/dkg/pedersen/mod.go:374-396} \\
+\bottomrule
+\end{longtable}
+
+A form ID is hex-encoded \texttt{SHA-256(createTransactionID)}. Creation stores the form under the raw digest bytes. See \path{contracts/evoting/evoting.go:102-105} and \path{contracts/evoting/evoting.go:127-153}.
+
+Admin and operator initialization also adds the hex list key to \texttt{FormsMetadata}. The HTTP form-list handler filters these two IDs. See \path{contracts/evoting/evoting.go:1086-1108} and \path{proxy/election.go:35-64}.
+
+\subsection{Form and ballot-block data}
+
+\texttt{Form} stores configuration, status, public key, ballot size, ballot-block references, cast count, shuffle data, public shares, results, roster, owners, and voters. See \path{contracts/evoting/types/election.go:65-122}.
+
+\texttt{BallotsPerBlock} defaults to 100. \texttt{TestCastBallots} defaults to false. See \path{contracts/evoting/types/election.go:46-51}.
+
+A ballot uses at most 29 bytes per chunk. \texttt{ChunksPerBallot} computes the required chunk count from \texttt{BallotSize}. See \path{contracts/evoting/types/election.go:201-209}.
+
+\texttt{Suffragia} stores parallel voter-ID and ciphertext slices. Its hash covers voter IDs and serialized votes. See \path{contracts/evoting/types/suffragia.go:21-24} and \path{contracts/evoting/types/suffragia.go:51-63}.
+
+DKG \texttt{HandlerData} stores start results, private share, public key, and private key as JSON-wrapped binary data. Participant state stores the distributed key and participant addresses. See \path{services/dkg/pedersen/handler.go:544-695} and \path{services/dkg/pedersen/handler.go:700-805}.
+
+\subsection{Deletion scope}
+
+\texttt{DELETE\_FORM} removes the main form value and its metadata ID. The implementation does not explicitly remove ballot blocks, DKG actor state, or metric label series. See \path{contracts/evoting/evoting.go:852-860}.
+
+\begin{important}
+Plan storage retirement separately from form deletion. The delete command does not show complete cleanup of form-related state.
+\end{important}
+
+\section{Metrics and HTTP exposition}
+
+\subsection{Collectors}
+
+The root package defines \texttt{dvoting\_build\_info}. This gauge has \texttt{version} and \texttt{build\_time} labels. Package initialization sets it to 1. See \path{mod.go:5-31}.
+
+Table~\ref{tab:core-metrics} lists form metrics. All five use the label \texttt{form}. See \path{contracts/evoting/mod.go:24-58}.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.29\textwidth}>{\raggedright\arraybackslash}p{0.34\textwidth}>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}@{}}
+\caption{Form Prometheus gauges}
+\label{tab:core-metrics}\\
+\toprule
+\textbf{Metric} & \textbf{Update} & \textbf{In shared list} & \textbf{Source} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Metric} & \textbf{Update} & \textbf{In shared list} & \textbf{Source} \\
+\midrule
+\endhead
+\texttt{dvoting\_status} & Form status after direct status changes. & Yes & \path{contracts/evoting/evoting.go:144-145}, \path{contracts/evoting/evoting.go:809-810} \\
+\texttt{dvoting\_ballots\_total} & \texttt{BallotCount} after an accepted vote. & Yes & \path{contracts/evoting/evoting.go:304-320} \\
+\texttt{dvoting\_shufflings\_total} & Number of accepted shuffle instances. & Yes & \path{contracts/evoting/evoting.go:474-489} \\
+\texttt{dvoting\_pubshares\_total} & Number of accepted public-share submissions. & Yes & \path{contracts/evoting/evoting.go:673-685} \\
+\texttt{dvoting\_dkg\_status} & Actor status in initialization, failure, and setup paths. & No & \path{services/dkg/pedersen/mod.go:121-167}, \path{services/dkg/pedersen/mod.go:368-371} \\
+\bottomrule
+\end{longtable}
+
+Package initialization appends only status, ballots, shufflings, and public shares to \texttt{dvoting.PromCollectors}. It omits \texttt{PromFormDkgStatus}. See \path{contracts/evoting/mod.go:329-335}.
+
+\begin{important}
+Do not assume that standard exposition includes \texttt{dvoting\_dkg\_status}. The shared collector list omits this gauge. See \path{contracts/evoting/mod.go:329-335}.
+\end{important}
+
+The DKG handler assigns intermediate statuses in memory. Those assignments do not update the DKG gauge. See \path{services/dkg/pedersen/handler.go:263-305}.
+
+\subsection{Standalone metrics server}
+
+\texttt{metrics start} defaults to \texttt{--addr 127.0.0.1:9100} and \texttt{--path /metrics}. See \path{metrics/controller/mod.go:19-40}.
+
+The start action registers DELA and D-Voting collectors on \texttt{prometheus.DefaultRegisterer}. It prints registration errors and continues. It installs \texttt{promhttp.Handler} on a new \texttt{ServeMux}. It starts the server asynchronously and injects it. See \path{metrics/controller/action.go:28-85}.
+
+The action makes ten attempts with two-second waits. Shutdown uses a ten-second context. The controller stop method resolves an injected server and calls \texttt{Stop}. See \path{metrics/controller/action.go:18-22}, \path{metrics/controller/action.go:94-157}, and \path{metrics/controller/mod.go:43-57}.
+
+\section{Operational boundaries visible in the source}
+
+The following behaviors affect operations. They come directly from the cited source. This chapter does not assess their security impact.
+
+\begin{description}[style=nextline]
+  \item[Post-install metrics errors] Post-install discards the error from metrics \texttt{StartAction.Execute}. Confirm the selected HTTP endpoint after startup. See \path{cli/postinstall/mod.go:163-177}.
+  \item[Service send errors] Neff shuffle and DKG public-share send paths log send failures without returning those failures. A successful initiating call does not confirm delivery to every participant. See \path{services/shuffle/neff/mod.go:138-143} and \path{services/dkg/pedersen/mod.go:462-468}.
+  \item[Shuffle pool submission] After a pool-add failure, the Neff handler synchronizes the transaction manager. It does not repeat pool addition before transaction watching. See \path{services/shuffle/neff/handler.go:115-132}.
+  \item[DKG status after restart] \texttt{ReadActors} restores stored actors through \texttt{NewActor}. \texttt{NewActor} initializes status and its gauge to \texttt{Initialized}. \texttt{HandlerData} does not persist the actor status field. See \path{services/dkg/pedersen/mod.go:121-202} and \path{services/dkg/pedersen/handler.go:544-695}.
+  \item[Owner checks and admin storage] \texttt{canEditForm} always reads the admin list after it checks ownership. An admin-list read error prevents a successful permission result for an owner. See \path{contracts/evoting/evoting.go:1001-1013}.
+  \item[Ballot decoding during combination] \texttt{combineShares} logs a ballot decoding error. It still stores the ballot value and sets \texttt{ResultAvailable}. Result consumers must recognize this source behavior. See \path{contracts/evoting/evoting.go:754-767}.
+\end{description}

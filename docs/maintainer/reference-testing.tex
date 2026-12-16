@@ -1,0 +1,276 @@
+\chapter{Testing and Automation Reference}
+\label{chap:reference-testing}
+
+This chapter separates test layers and their requirements. A command's presence does not show that CI runs that command. A successful process does not prove coverage of skipped tests. The documentation task did not execute these commands.
+
+\section{Test Layer Selection}
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}p{0.31\textwidth}>{\raggedright\arraybackslash}p{0.38\textwidth}@{}}
+\caption{Test layers and system effects}
+\label{tab:test-layers}\\
+\toprule
+Layer & Entry point & Requirements and effects \\
+\midrule
+\endfirsthead
+\toprule
+Layer & Entry point & Requirements and effects \\
+\midrule
+\endhead
+Go unit tests & \texttt{go test} outside \path{integration/} & Go module dependencies. The tests do not require the Compose environment. \\
+Go integration tests & \texttt{go test} in \path{integration/} & Local multi-node setup inside the Go test. The main scenario covers four nodes and five votes. \\
+Frontend Jest runner & \texttt{npm test} in \path{web/frontend/} & Frontend dependencies. This snapshot has setup support but no Jest test files in \path{src/}. \\
+Frontend Playwright tests & \texttt{npx playwright test} in \path{web/frontend/} & A frontend at \texttt{127.0.0.1:3000}. Browser route mocks replace real application services. \\
+HTTP system tests & \path{scripts/system-tests/*.sh} & An initialized system with development login. The scripts change persistent application state. \\
+Randomized system tests & \path{scripts/system-tests/custom_fuzz.sh} & The HTTP system-test requirements. The script repeats state-changing scenarios until its deadline. \\
+\bottomrule
+\end{longtable}
+
+Select the narrowest layer that exercises the change. Add an integration or system test when the behavior crosses a process or contract boundary. Do not use mocked browser tests to claim DELA execution coverage.
+
+\section{Go Unit and Static Checks}
+
+The non-integration unit-test command is:
+
+\begin{lstlisting}[language=bash]
+go test $(go list ./... | grep -v /integration)
+\end{lstlisting}
+
+The command uses the shell pipeline in \path{Makefile}:18--21. The pipeline removes package paths that contain \path{/integration}. It does not apply a coverage flag.
+
+Run all non-integration checks with:
+
+\begin{lstlisting}[language=bash]
+make check
+\end{lstlisting}
+
+The target has these effects:
+
+\begin{enumerate}
+  \item The lint target installs staticcheck v0.7.0 with the Go 1.25.0 toolchain selector.
+  \item The lint target runs \texttt{go mod tidy}.
+  \item The lint target runs \texttt{staticcheck ./...}.
+  \item The vet target builds and installs \path{internal/mcheck}.
+  \item The vet target runs \texttt{go vet} with \texttt{-commentLen} and \texttt{-ifInit}.
+  \item The check target runs non-integration Go tests.
+\end{enumerate}
+
+See \path{Makefile}:6--21. The staticcheck installation and module operations can require network access. The tidy command can change module files. Inspect those files after the check.
+
+The custom vet implementation appears in \path{internal/mcheck/mod.go}. Its unit tests appear in \path{internal/mcheck/mod_test.go}.
+
+\section{Go Integration Scenarios}
+
+Run the main scenario with the CI command:
+
+\begin{lstlisting}[language=bash]
+go test -timeout 10m -run TestIntegration ./integration/...
+\end{lstlisting}
+
+\texttt{TestIntegration} selects four nodes and five votes. It creates temporary node storage. It performs role grants, form creation, DKG setup, voting, close, shuffle, public-share computation, and result combination. It compares decrypted ballots with the cast ballots. See \path{integration/integration_test.go}:19--172.
+
+\begin{table}[htbp]
+\centering
+\caption{Go integration entry points}
+\label{tab:go-integration-tests}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.25\textwidth}X@{}}
+\toprule
+Entry point & Current behavior \\
+\midrule
+\texttt{TestIntegration} & Runs the four-node, five-vote scenario. \\
+\texttt{TestCrash} & Runs the enabled five-node, five-vote scenario with one failing node. The source comments out a second failure scenario. \\
+\texttt{TestBadVote} & Calls \texttt{t.Skip} before its bad-vote subtest. \\
+\texttt{TestRevote} & Calls \texttt{t.Skip} before its revote subtest. \\
+\texttt{BenchmarkIntegration} & Defines a ten-node, 100-vote benchmark. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+These declarations appear in \path{integration/integration_test.go}:19--31 and \path{integration/votes_test.go}:19--27. A green TestBadVote or TestRevote command does not execute its disabled scenario.
+
+The Makefile \texttt{test\_integration} target uses a 50-second timeout and no \texttt{-run} filter. The workflow uses an explicit scenario and a 10-minute timeout. Do not treat those commands as equivalent. See \path{Makefile}:23--24 and \path{.github/workflows/go_integration_tests.yml}:22--23.
+
+\section{Frontend Jest Support}
+
+The frontend test script invokes \texttt{react-scripts test}. Run a noninteractive invocation with:
+
+\begin{lstlisting}[language=bash]
+cd web/frontend
+CI=true npm test -- --watchAll=false
+\end{lstlisting}
+
+The package declares Testing Library and Jest-related dependencies. See \path{web/frontend/package.json}:5--15 and 40--65.
+
+The file \path{web/frontend/src/setupTest.ts} imports \path{@testing-library/jest-dom}. It also mocks React i18next. This filename uses the singular \texttt{Test}. This snapshot contains no \texttt{*.test.ts}, \texttt{*.test.tsx}, \texttt{*.spec.ts}, or \texttt{*.spec.tsx} files below \path{web/frontend/src/}. Playwright specifications are outside that directory.
+
+The command configures the runner. It does not create tests. Add focused Jest files when unit-level React behavior needs coverage. Use Playwright for the existing browser-level test style.
+
+\section{Frontend Playwright Tests}
+
+Start the frontend at \texttt{http://127.0.0.1:3000}. Then run:
+
+\begin{lstlisting}[language=bash]
+cd web/frontend
+npx playwright test
+\end{lstlisting}
+
+Install required Playwright browser binaries when the host does not contain them. Follow the dependency instructions for the host operating system. This manual does not assume a particular browser-cache location.
+
+The Playwright configuration has these properties:
+
+\begin{itemize}
+  \item The test directory is \path{web/frontend/tests}.
+  \item The base URL is the literal \texttt{http://127.0.0.1:3000}.
+  \item The configuration loads the root \path{.env} file through \path{dotenv}.
+  \item Tests run with one worker.
+  \item The projects select Chromium and Firefox device profiles.
+  \item CI forbids focused \texttt{test.only} declarations.
+  \item CI uses two retries and one worker.
+  \item Playwright retains traces on the first retry.
+\end{itemize}
+
+See \path{web/frontend/playwright.config.ts}:1--40. The configuration does not declare a \texttt{webServer} entry. Start the frontend separately. \path{FRONT_END_URL} does not replace the literal Playwright base URL.
+
+Specifications cover administration, ballots, footers, form indexes, forms, navigation, and results. Fixtures and API interception appear below \path{web/frontend/tests/mocks/} and \path{web/frontend/tests/json/}. These tests do not require a real DELA network.
+
+\section{HTTP System Tests}
+
+\begin{warning}
+These scripts create and delete forms. They change roles, DKG actors, proxies, ballots, shuffles, and results. Run them only against a disposable development environment. Do not use an environment that contains data you must retain.
+\end{warning}
+
+The target system must already run. Enable development login. The configured administrator must exist. Individual scripts require tools such as Bash, GNU timeout, curl, and jq. Voting and lifecycle scripts also require frontend ballot helpers locally or in a container. Read each script header before execution.
+
+Run the full suite from the repository root:
+
+\begin{lstlisting}[language=bash]
+./scripts/system-tests/run_all.sh
+\end{lstlisting}
+
+The runner requires execution from the repository root. It exports common configuration. It stops at the first failed script. It gives each script a TERM signal at the timeout. It sends a KILL signal after ten more seconds when necessary. See \path{scripts/system-tests/run_all.sh}:1--50 and 101--128.
+
+The default suite order appears in \Cref{tab:system-test-order}.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.25\textwidth}>{\raggedright\arraybackslash}p{0.65\textwidth}@{}}
+\caption{Default HTTP system-test order}
+\label{tab:system-test-order}\\
+\toprule
+Script & Purpose \\
+\midrule
+\endfirsthead
+\toprule
+Script & Purpose \\
+\midrule
+\endhead
+\path{proxies.sh} & Creates, reads, updates, and deletes temporary proxy mappings. \\
+\path{forms.sh} & Exercises form CRUD and invalid lifecycle transitions. \\
+\path{form_configurations.sh} & Exercises valid, boundary, large, nested, and invalid configurations. \\
+\path{access.sh} & Exercises global roles, form roles, and identity-spoofing rejection. \\
+\path{dkg.sh} & Initializes actors, checks invalid requests, and completes setup. \\
+\path{voting.sh} & Exercises vote authorization, ballot validation, and replacement votes. \\
+\path{shuffle.sh} & Rejects premature shuffling and runs a post-close shuffle. \\
+\path{lifecycle.sh} & Runs creation through decrypted results with two voters. \\
+\path{load.sh} & Runs the full lifecycle under a configurable vote load when enabled. \\
+\bottomrule
+\end{longtable}
+
+The array appears in \path{scripts/system-tests/run_all.sh}:69--82. Individual headers document cleanup behavior and options. Cleanup does not make the suite read-only. A terminated script can leave state behind.
+
+\subsection{System-Test Configuration}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Main HTTP system-test defaults}
+\label{tab:system-test-defaults}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.30\textwidth}r X@{}}
+\toprule
+Variable & Default & Effect \\
+\midrule
+\texttt{SYSTEM\_TEST\_URL} & \texttt{http://127.0.0.1:3000} & Selects the frontend base URL for HTTP requests. \\
+\texttt{TEST\_TIMEOUT} & 900 & Limits each script in seconds. \\
+\texttt{PROXY\_COUNT} & 5 & Controls temporary mappings in the proxy test. \\
+\texttt{RUN\_LOAD} & \texttt{true} & Includes the load script only for the literal value \texttt{true}. \\
+\texttt{LOAD\_VOTES} & 300 & Sets the vote count exported to the load script. \\
+\texttt{LOAD\_BATCH\_SIZE} & 10 & Sets the ballot batch size. \\
+\texttt{LOAD\_SHUFFLE\_TIMEOUT} & 180 & Sets the load shuffle timeout. \\
+\texttt{TX\_POLL\_INTERVAL} & 1 & Sets transaction polling seconds. \\
+\texttt{TX\_MAX\_ATTEMPTS} & 60 & Sets maximum transaction polls. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+These values appear in \path{scripts/system-tests/run_all.sh}:11--34. The runner exports \texttt{VOTES}, \texttt{BATCH\_SIZE}, and \texttt{SHUFFLE\_TIMEOUT} from the three load variables. See lines 52--67.
+
+The standard Compose and host helpers create four DELA nodes. The proxy test defaults to five temporary proxies. Set \texttt{PROXY\_COUNT} explicitly for the target topology and test intent:
+
+\begin{lstlisting}[language=bash]
+PROXY_COUNT=4 RUN_LOAD=false ./scripts/system-tests/run_all.sh
+\end{lstlisting}
+
+This procedure omits load. It does not remove the other state changes. Use the individual script for a narrower test.
+
+Use the runner load variables rather than the load script's names when you invoke \path{run_all.sh}:
+
+\begin{lstlisting}[language=bash]
+LOAD_VOTES=513 LOAD_BATCH_SIZE=20 \
+TEST_TIMEOUT=1200 ./scripts/system-tests/run_all.sh
+\end{lstlisting}
+
+Use \texttt{VOTES} and \texttt{BATCH\_SIZE} when you invoke \path{load.sh} directly. See \path{scripts/system-tests/load.sh}:9--24 and \path{scripts/README.md}:56--84.
+
+\section{Randomized System Tests}
+
+\begin{warning}
+The fuzz runner repeatedly changes application state until its time budget expires. It continues after failed scenarios. Select a disposable target. Preserve its logs outside any reset operation.
+\end{warning}
+
+Run a bounded seeded example with:
+
+\begin{lstlisting}[language=bash]
+FUZZ_SECONDS=3600 FUZZ_SEED=42 \
+FUZZ_LOG_DIR=/tmp/dvoting-fuzz-42 \
+./scripts/system-tests/custom_fuzz.sh
+\end{lstlisting}
+
+The default duration is 3600 seconds. The default per-test timeout is 900 seconds. The default seed is the current epoch time. The default log directory uses \path{/tmp/dvoting-fuzz-*} through \texttt{mktemp}. See \path{scripts/system-tests/custom_fuzz.sh}:23--47.
+
+The runner discovers individual shell tests in its directory. It excludes the shared helper, main runner, and itself. It attempts baseline coverage before later randomized cycles. It varies vote counts, batch sizes, configuration sizes, proxy counts, identifiers, and timeouts. See \path{scripts/system-tests/custom_fuzz.sh}:46--59 and 61--155.
+
+The log directory contains \texttt{results.tsv} and \texttt{failures.tsv}. Each attempted scenario also has a log. The final exit status is zero only when the runner records no failure. The printed seed and commands support option-sequence reproduction. See \path{scripts/system-tests/custom_fuzz.sh}:106--161.
+
+\section{Continuous Integration Reference}
+
+\Cref{tab:github-workflows} describes the checked-in workflows. It does not infer branch protection rules or external scheduled jobs.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}p{0.60\textwidth}@{}}
+\caption{Checked-in GitHub Actions behavior}
+\label{tab:github-workflows}\\
+\toprule
+Workflow file & Current behavior \\
+\midrule
+\endfirsthead
+\toprule
+Workflow file & Current behavior \\
+\midrule
+\endhead
+\path{.github/workflows/go_test.yml} & Uses Go 1.25. Runs \texttt{make vet} and non-integration unit tests. The workflow comments out the lint step. The command has no coverage flag despite the step name. \\
+\path{.github/workflows/go_integration_tests.yml} & Uses Go 1.25. Runs TestIntegration, TestBadVote, TestCrash, and TestRevote jobs. TestBadVote and TestRevote skip their scenarios. TestCrash retries at most three attempts. \\
+\path{.github/workflows/web_frontend_lint.yml} & Uses Node.js 16. Installs dependencies. Runs ESLint and Prettier checks. It does not run Jest or Playwright. \\
+\path{.github/workflows/web_backend_lint.yml} & Uses Node.js 16. Installs dependencies. Renames the configuration template. Runs ESLint and Prettier checks. It has no backend test command. \\
+\path{.github/workflows/build-docker.yml} & Builds frontend, backend, and DELA images for linux/amd64. Publishes configured images for main and version-tag events. \\
+\path{.github/workflows/releases.yml} & Uses Go 1.25 and Node.js 18. Builds release packages. The dvoting job invokes targets and paths that are absent in this snapshot. \\
+\path{.github/workflows/snyk-container.yml} & Runs on push. Installs Snyk and runs its source test with \texttt{continue-on-error: true}. The filename does not match that step's actual behavior. \\
+\bottomrule
+\end{longtable}
+
+The web workflows show no checked-in CI execution of Jest, Playwright, or HTTP system tests. Run those layers explicitly when a change needs them. Record the command, target, and result.
+
+The release dvoting job invokes \texttt{make deb}. The current Makefile has no \texttt{deb} target. The job also invokes \path{deb-package/upload-artifacts.sh}, but this snapshot has no \path{deb-package/} directory. Do not describe that job as a verified package procedure. See \path{.github/workflows/releases.yml}:7--44 and \path{Makefile}:1--30.
+
+\section{Debug Compose and Documentation Boundaries}
+
+The debug Compose file assigns profiles to DELA, web, database, shell, and browser services. The main Docker helper does not pass a Compose profile selector. Inspect \path{docker-compose/docker-compose.debug.yml}:2--159 and \path{scripts/run_docker.sh} before choosing that override.
+
+The repository guidance in \path{AGENTS.md} is a maintenance summary. Executable source remains authoritative where that summary differs. Root project material describes coverage and integration scenarios more broadly than current workflow behavior. Keep those claims qualified.
+
+Use the procedures in this manual as source-derived commands. They are not results from the documentation task. Update this chapter when tests, workflows, or package scripts change.

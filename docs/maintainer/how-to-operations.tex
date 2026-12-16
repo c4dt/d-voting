@@ -1,0 +1,443 @@
+\chapter{Run and Reset Development Environments}
+
+This chapter provides procedures for the host-based helper and the Docker Compose environment. Use the first procedure only for a fresh host-based network. Use direct Compose commands for an ordinary container restart. Use the reset procedures only for disposable development state.
+
+\section{Start a Fresh Host-Based Local Environment}
+
+The host-based helper starts four node processes on the host. It starts PostgreSQL in Docker. It also starts the Express backend and the React frontend on the host. The default order is:
+
+\begin{enumerate}
+  \item The helper builds the applications.
+  \item The helper initializes the node directories.
+  \item The helper initializes DELA.
+  \item The helper initializes the database.
+  \item The helper starts the backend.
+  \item The helper starts the frontend.
+\end{enumerate}
+
+See \path{scripts/run_local.sh}, lines 173--215.
+
+\subsection{Check the Prerequisites and Version Conflict}
+
+Run the helper with Bash from the repository root. It checks the working directory. It uses these host tools:
+\begin{itemize}
+  \item \texttt{asdf} for the selected Node.js and Go versions.
+  \item Docker for the PostgreSQL container.
+  \item \texttt{npm} and \texttt{npx} for the web applications.
+  \item \texttt{lsof} for port checks.
+  \item \texttt{ts} for log prefixes.
+\end{itemize}
+
+The helper creates \path{bin} and \path{nodes}. It installs missing Go binaries into the repository's \path{bin} directory. It runs \texttt{npm ci} in a web directory when that directory has no \path{node_modules}. See \path{scripts/run_local.sh}, lines 17--45.
+
+\begin{important}
+The helper selects Go 1.21.0 at \path{scripts/run_local.sh}, lines 17--25. The module declares Go 1.25.0 at \path{go.mod}, line 3. This conflict can prevent a fresh build. Treat this procedure as the source-defined workflow, not as a confirmation that the two versions work together. Resolve the toolchain mismatch before you report a different build failure.
+\end{important}
+
+Node.js versions also differ across the source. The helper selects 16.20.2. The frontend README names 17.5.0. Web lint CI uses 16.
+
+The release workflow uses 18. The web images use 20. Check the active runtime when host web commands fail.
+
+The host configuration in \path{scripts/local_vars.sh}, lines 1--29, enables development login. It also selects the real backend with \texttt{REACT\_APP\_NOMOCK=on}. It uses administrator identifier 100100. It places proxy storage below the repository's \path{nodes} directory.
+
+\subsection{Run the Destructive Fresh-Start Helper}
+
+Ensure that no required processes match the helper's process patterns. Ensure that the node, proxy, web, and PostgreSQL ports are available.
+
+\begin{warning}
+The default startup performs this destructive sequence:
+
+\begin{enumerate}
+  \item The helper kills matching node and web processes.
+  \item The helper deletes \path{nodes/node*}.
+  \item The helper removes \path{nodes/llmdb*}.
+  \item The helper replaces the \texttt{postgres\_dvoting} container.
+  \item The helper removes \path{cookies.txt}.
+  \item The helper initializes a new chain and database.
+\end{enumerate}
+
+See \path{scripts/run_local.sh}, lines 58--68, 95--127, and 129--170.
+\end{warning}
+
+\begin{lstlisting}[language=bash]
+./scripts/run_local.sh
+\end{lstlisting}
+
+Wait for the helper to finish its startup sequence. The script writes each node log to \path{nodes/node-N/node.log}. It waits for each \path{daemon.sock} and log file before continuing. See \path{scripts/run_local.sh}, lines 70--93.
+
+The default startup does not register all four proxy mappings in the backend. Register them after the web applications become reachable.
+
+\begin{important}
+Run the following registration for a fresh host-based setup. Do not treat it as a routine restart step. The local development guide in \path{scripts/README.md}, lines 7--22, places this command after \texttt{run\_local.sh}.
+\end{important}
+
+\begin{lstlisting}[language=bash]
+./scripts/local_proxies.sh
+\end{lstlisting}
+
+The script obtains a development-login session through \path{scripts/local_login.sh}. It then posts four mappings to \path{/api/proxies/}. See \path{scripts/local_proxies.sh}, lines 3--15.
+
+\subsection{Use the Host-Based Access Points}
+
+The port formulas appear in \path{scripts/run_local.sh}, lines 70--81. The proxy addresses appear in \path{scripts/local_proxies.sh}, lines 8--13.
+
+\begin{longtable}{p{0.20\linewidth}p{0.25\linewidth}p{0.42\linewidth}}
+\toprule
+Item & Node address & Proxy address \\
+\midrule
+\endfirsthead
+\toprule
+Item & Node address & Proxy address \\
+\midrule
+\endhead
+Node 1 & \texttt{grpc://localhost:2000} & \url{http://localhost:2001} \\
+Node 2 & \texttt{grpc://localhost:2002} & \url{http://localhost:2003} \\
+Node 3 & \texttt{grpc://localhost:2004} & \url{http://localhost:2005} \\
+Node 4 & \texttt{grpc://localhost:2006} & \url{http://localhost:2007} \\
+\bottomrule
+\end{longtable}
+
+Open the frontend at \url{http://localhost:3000}. The backend listens on port 6000. The host helper sets these values in \path{scripts/local_vars.sh}, lines 3--7. Authenticate with the development-login flow. Open \path{/admin} with the development administrator. Check the four proxy mappings before form operations.
+
+\section{Preserve Compose State During an Ordinary Stop and Start}
+
+Use this procedure for an existing Compose environment that must retain its chain and application data. Do not use the default helper for this task. Do not use its teardown subcommand.
+
+Move to the repository root. Load the environment that selects the Compose file:
+\begin{lstlisting}[language=bash]
+source .env
+\end{lstlisting}
+
+Stop the services without removing their containers or volumes:
+\begin{lstlisting}[language=bash]
+docker compose stop
+\end{lstlisting}
+
+Start the same services when needed:
+\begin{lstlisting}[language=bash]
+docker compose up -d
+\end{lstlisting}
+
+Do not run \texttt{init\_dela} again. The existing named volumes retain the state. The Compose file mounts node volumes at \path{/data}. It mounts backend data at \path{/data}. It mounts PostgreSQL data at \path{/var/lib/postgresql/data}. See \path{docker-compose/docker-compose.yml}, lines 12--55, 69--84, and 86--96.
+
+\section{Reset Disposable Development State}
+
+Choose the reset that matches the environment. Both reset paths delete data.
+
+\subsection{Reset the Docker Compose Environment}
+
+\begin{warning}
+The next command deletes \path{cookies.txt}. It removes containers and attached volumes. It deletes the state in the node, backend, and PostgreSQL volumes. It also removes the frontend, backend, and DELA images listed in \path{scripts/run_docker.sh}, lines 24--28.
+\end{warning}
+
+\begin{lstlisting}[language=bash]
+./scripts/run_docker.sh teardown
+\end{lstlisting}
+
+Create a fresh environment with the tutorial procedure if needed. Do not use teardown for an ordinary stop.
+
+\subsection{Clean and Recreate the Host-Based Environment}
+
+\begin{warning}
+The clean subcommand kills matching frontend, node, and backend processes. It removes the \texttt{postgres\_dvoting} container. It deletes \path{nodes/llmdb*}, \path{bin}, and \path{nodes}. The following default startup then deletes and recreates development state again. See \path{scripts/run_local.sh}, lines 129--144 and 173--181.
+\end{warning}
+
+\begin{lstlisting}[language=bash]
+./scripts/run_local.sh clean
+./scripts/run_local.sh
+\end{lstlisting}
+
+The second command starts a new network. Register the proxies again with \path{scripts/local_proxies.sh} after startup.
+
+\chapter{Administer Proxy Mappings}
+
+The backend stores proxy mappings in LMDB at the path formed by \texttt{DB\_PATH} followed by \texttt{proxies}. See \path{web/backend/src/controllers/proxies.ts}, line 9. Use the current admin page or authenticated API. Do not edit the LMDB files directly.
+
+\section{Edit or Remove a Mapping in the Admin Page}
+
+Open \url{http://127.0.0.1:3000/admin}. Use the host-based port or another configured frontend URL when appropriate. Authenticate with an administrator account. The page fetches proxy data only for an administrator. See \path{web/backend/src/controllers/proxies.ts}, line 9, and \path{web/frontend/src/pages/admin/Admin.tsx}, lines 24--38.
+
+To edit a mapping:
+\begin{enumerate}
+  \item Locate the node row in the proxy table.
+  \item Open its edit dialog.
+  \item Check the node and proxy fields.
+  \item Save the edited mapping.
+\end{enumerate}
+
+The dialog checks the proxy URL before saving. It sends a PUT request to the endpoint for the node. See \path{web/frontend/src/pages/admin/components/EditProxyModal.tsx}, lines 53--65 and 77--101.
+
+\begin{warning}
+A deletion changes the stored proxy configuration. Check the node address before you confirm it. The deletion dialog does not implement undo.
+\end{warning}
+
+To remove a mapping:
+\begin{enumerate}
+  \item Locate the node row in the proxy table.
+  \item Open its removal dialog.
+  \item Confirm the displayed mapping.
+  \item Select \textbf{Delete}.
+\end{enumerate}
+
+The dialog sends a DELETE request to the node-specific endpoint. It then updates the displayed state. See \path{web/frontend/src/pages/admin/components/RemoveProxyModal.tsx}, lines 40--56 and 60--82.
+
+\section{Register Host-Based Proxy Mappings}
+
+Use the existing registration script after a fresh \texttt{run\_local.sh} startup:
+\begin{lstlisting}[language=bash]
+./scripts/local_proxies.sh
+\end{lstlisting}
+
+The script registers the four localhost mappings listed in the host-based procedure. It uses a cookie stored in \path{cookies.txt}. It sends each mapping with the JSON fields \texttt{NodeAddr} and \texttt{Proxy}. See \path{scripts/local_proxies.sh}, lines 3--15.
+
+For Docker Compose, the default helper registers the first proxy and then the remaining proxies. The development-login branch also adds the configured development administrator. See \path{scripts/run_docker.sh}, lines 130--146.
+
+\section{Use the Proxy HTTP API}
+
+The system tests exercise the following endpoints. Their authenticated helpers use a development-login cookie. See \path{scripts/system-tests/common.sh}, lines 53--73 and 86--140.
+
+\begin{longtable}{p{0.14\linewidth}p{0.49\linewidth}p{0.25\linewidth}}
+\toprule
+Method & Endpoint & Operation \\
+\midrule
+\endfirsthead
+\toprule
+Method & Endpoint & Operation \\
+\midrule
+\endhead
+GET & \path{/api/proxies} & List mappings \\
+POST & \path{/api/proxies/} & Create a mapping \\
+GET & \path{/api/proxies/<encoded-node>} & Read one mapping \\
+PUT & \path{/api/proxies/<encoded-node>} & Update one mapping \\
+DELETE & \path{/api/proxies/<encoded-node>} & Remove one mapping \\
+\bottomrule
+\end{longtable}
+
+Use \texttt{NodeAddr} and \texttt{Proxy} when you create a mapping. URL-encode the complete node address in an item endpoint. This encoding includes the address scheme and port. The CRUD checks and the expected 404 response after deletion appear in \path{scripts/system-tests/proxies.sh}, including lines 154--165.
+
+The edit dialog sends \texttt{Proxy} and \texttt{NewNode} to the update endpoint. Use the current dialog or backend controller as the request reference when changing the node identifier. See \path{web/frontend/src/pages/admin/components/EditProxyModal.tsx}, lines 53--65.
+
+\chapter{Operate Forms Through the Existing UI and API}
+
+This chapter gives the operation order implemented by the current frontend and system tests. It does not describe the underlying protocols. Use an initialized development environment with registered proxies. Use an account with the roles required by each page.
+
+\section{Open the Correct Pages}
+
+The frontend defines these form routes in \path{web/frontend/src/Routes.ts}, lines 5--14, and maps them in \path{web/frontend/src/layout/App.tsx}, lines 66--107:
+
+\begin{longtable}{p{0.35\linewidth}p{0.50\linewidth}}
+\toprule
+Page & Route \\
+\midrule
+\endfirsthead
+\toprule
+Page & Route \\
+\midrule
+\endhead
+Creation & \path{/form/create} \\
+Form list & \path{/form/index} \\
+Form details & \path{/forms/<form-id>} \\
+Results & \path{/forms/<form-id>/result} \\
+Ballot & \path{/ballot/show/<form-id>} \\
+\bottomrule
+\end{longtable}
+
+The creation route requires an operator. The frontend enforces that condition with \texttt{RequireAuth}. See \path{web/frontend/src/layout/App.tsx}, lines 67--73. Use the form list to return to an existing form.
+
+\section{Run the Lifecycle in the UI}
+
+Open the form creation page. Submit the required configuration. The creation request goes to \path{/api/evoting/forms}. The system-test lifecycle creates its form through the same API in \path{scripts/system-tests/lifecycle.sh}, lines 20--25 and 91.
+
+Open the new form's detail page. The page shows its identifier, status, vote count, and available actions. See \path{web/frontend/src/pages/form/Show.tsx}, lines 239--280.
+
+Perform the lifecycle in this order:
+\begin{enumerate}
+  \item Initialize the required actors from the form detail controls.
+  \item Run \textbf{Setup}.
+  \item Wait for the setup state.
+  \item Assign voter and owner roles with the available management controls.
+  \item Run \textbf{Open}.
+  \item Wait for the \textbf{Open} state.
+  \item Select \textbf{Vote} with an authorized voter.
+  \item Complete the ballot on the ballot page.
+  \item Select the control that casts the vote.
+  \item Return to the form detail page.
+  \item Run \textbf{Close}.
+  \item Wait for the \textbf{Closed} state.
+  \item Run \textbf{Shuffle}.
+  \item Wait for the \textbf{ShuffledBallots} state.
+  \item Compute the public shares with the form controls.
+  \item Wait for the \textbf{PubSharesSubmitted} state.
+  \item Run \textbf{Combine}.
+  \item Wait for the \textbf{ResultAvailable} state.
+  \item Open the result page.
+\end{enumerate}
+
+The vote control appears only for a logged-in voter when the form is open. It links to the ballot route. See \path{web/frontend/src/pages/form/components/ActionButtons/VoteButton.tsx}, lines 15--23. The ballot page provides the cast-vote submission control at \path{web/frontend/src/pages/ballot/Show.tsx}, lines 153--163.
+
+The frontend polls for these status transitions:
+
+\begin{longtable}{p{0.35\linewidth}p{0.24\linewidth}p{0.28\linewidth}}
+\toprule
+Operation & Initial state & Expected state \\
+\midrule
+\endfirsthead
+\toprule
+Operation & Initial state & Expected state \\
+\midrule
+\endhead
+Open & Setup & Open \\
+Close & Open & Closed \\
+Cancel & Open & Canceled \\
+Shuffle & Closed & ShuffledBallots \\
+Compute public shares & ShuffledBallots & PubSharesSubmitted \\
+Combine & PubSharesSubmitted & ResultAvailable \\
+\bottomrule
+\end{longtable}
+
+These transition definitions appear in \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx}, lines 197--229. Wait for each state before the next dependent operation. The detail page retrieves results when results become available. See \path{web/frontend/src/pages/form/Show.tsx}, lines 81--99.
+
+\section{Use the Equivalent HTTP API Operations}
+
+Use the current frontend endpoint definitions and the system-test helpers for request details. The helpers attach an authenticated cookie to GET, POST, PUT, and DELETE requests. Development login obtains that cookie from \path{/api/get_dev_login/<user>}. See \path{scripts/system-tests/common.sh}, lines 53--73 and 86--140.
+
+The following table maps UI operations to their current API paths:
+
+\begin{longtable}{p{0.25\linewidth}p{0.12\linewidth}p{0.52\linewidth}}
+\toprule
+Operation & Method & Endpoint or action \\
+\midrule
+\endfirsthead
+\toprule
+Operation & Method & Endpoint or action \\
+\midrule
+\endhead
+Create & POST & \path{/api/evoting/forms} \\
+Initialize actors & POST & \path{/api/evoting/services/dkg/actors} \\
+Setup & PUT & \path{/api/evoting/services/dkg/actors/<FormID>} with \texttt{"Action":"setup"} and the selected \texttt{Proxy} \\
+Add voter & POST & \path{/api/evoting/auth/forms/<FormID>/addvoter} \\
+Open & PUT & \path{/api/evoting/forms/<FormID>} with \texttt{"Action":"open"} \\
+Read form & GET & \path{/api/evoting/forms/<FormID>} \\
+Cast vote & POST & \path{/api/evoting/forms/<FormID>/vote} \\
+Close & PUT & \path{/api/evoting/forms/<FormID>} with \texttt{"Action":"close"} \\
+Shuffle & PUT & \path{/api/evoting/services/shuffle/<FormID>} with \texttt{"Action":"shuffle"} \\
+Compute public shares & PUT & \path{/api/evoting/services/dkg/actors/<FormID>} with \texttt{"Action":"computePubshares"} \\
+Combine & PUT & \path{/api/evoting/forms/<FormID>} with \texttt{"Action":"combineShares"} \\
+\bottomrule
+\end{longtable}
+
+The endpoint constants appear in \path{web/frontend/src/components/utils/Endpoints.tsx}, lines 12--37. Action bodies appear in \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx}, lines 136--147. The current add-voter path appears in \path{scripts/system-tests/common.sh}. The create, open, close, shuffle, compute, combine, and delete sequence also appears in \path{scripts/system-tests/lifecycle.sh}, lines 91--223.
+
+Use the creation page or the creation function in \path{scripts/system-tests/lifecycle.sh} as the configuration-payload reference. Use the ballot page as the ballot-payload reference. Do not substitute a fixed ballot for a form with a different configuration.
+
+Some actions return a transaction token. Poll \path{/api/evoting/transactions/<Token>} before the next dependent action. The system-test transaction helper implements this polling at \path{scripts/system-tests/common.sh}, lines 198--259. Inspect the form after the state change.
+
+\section{Cancel or Delete a Form}
+
+The frontend exposes cancellation for the applicable open-form state. Its polling expects a transition from Open to Canceled.
+
+\begin{warning}
+Form deletion changes the development environment. Confirm the form identifier before you select the delete control or send the DELETE request. Do not include deletion in a lifecycle run when you must retain the form.
+\end{warning}
+
+The delete control sends DELETE to \path{/api/evoting/forms/<FormID>}. The cancellation and deletion handlers appear in \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx}, lines 256--328.
+
+The current system-test lifecycle deletes its generated form near the end of the test. That deletion is part of the test scenario, not a required step for every form. See \path{scripts/system-tests/lifecycle.sh}, lines 220--223.
+
+\chapter{Generate Keys and Inspect Runtime State}
+
+\section{Generate a Backend Key Pair}
+
+The backend package defines a key-generation command. It runs the TypeScript CLI with the \texttt{keygen} subcommand. See \path{web/backend/package.json}, lines 7--15.
+
+Use these commands from the repository root:
+\begin{lstlisting}[language=bash]
+cd web/backend
+npm run keygen
+\end{lstlisting}
+
+The command prints two assignment lines:
+\begin{lstlisting}[language={}]
+PRIVATE_KEY=<generated-private-key>
+PUBLIC_KEY=<generated-public-key>
+\end{lstlisting}
+
+The CLI does not write these values into a configuration file. Capture the output according to your development task. See \path{web/backend/src/cli.ts}, lines 58--68. The host-based helper can reuse a key pair from \path{nodes/keypair}. It generates that file when the configuration does not supply a public key. See \path{scripts/run_local.sh}, lines 47--56.
+
+\section{Inspect Compose Services and Logs}
+
+Use the same Compose file selection that started the environment. Run these read-only commands from the repository root:
+\begin{lstlisting}[language=bash]
+source .env
+docker compose ps
+docker compose logs frontend
+docker compose logs backend
+docker compose logs db
+docker compose logs dela-worker-0
+\end{lstlisting}
+
+Replace the worker number to inspect another node. The service names are \texttt{dela-worker-0} through \texttt{dela-worker-3}, \texttt{frontend}, \texttt{backend}, and \texttt{db}. See \path{docker-compose/docker-compose.yml}, lines 12--96.
+
+The Compose file declares these persistent stores:
+
+\begin{longtable}{p{0.32\linewidth}p{0.48\linewidth}}
+\toprule
+Volume & Container mount \\
+\midrule
+\endfirsthead
+\toprule
+Volume & Container mount \\
+\midrule
+\endhead
+\texttt{dela-worker-0-data} & Worker 0 \path{/data} \\
+\texttt{dela-worker-1-data} & Worker 1 \path{/data} \\
+\texttt{dela-worker-2-data} & Worker 2 \path{/data} \\
+\texttt{dela-worker-3-data} & Worker 3 \path{/data} \\
+\texttt{backend-data} & Backend \path{/data} \\
+\texttt{postgres-data} & PostgreSQL \path{/var/lib/postgresql/data} \\
+\bottomrule
+\end{longtable}
+
+Use the service and volume declarations to identify state. Do not interpret the declaration of \texttt{dela-worker-4-data} as a running fifth worker. The default Compose service list contains only workers 0 through 3. See \path{docker-compose/docker-compose.yml}, lines 98--105.
+
+\section{Inspect Host-Based Node State and Logs}
+
+List the generated node directories:
+\begin{lstlisting}[language=bash]
+ls nodes
+\end{lstlisting}
+
+Read a node log with a command such as:
+\begin{lstlisting}[language=bash]
+tail -f nodes/node-1/node.log
+\end{lstlisting}
+
+Replace the node number to inspect another process. Each node directory contains \path{node.log} and \path{daemon.sock} after its startup checks succeed. The helper waits for both files. See \path{scripts/run_local.sh}, lines 70--93.
+
+The host configuration sets \texttt{DB\_PATH} to \path{$(pwd)/nodes/llmdb}. The backend appends \texttt{proxies} for the proxy LMDB path. See \path{scripts/local_vars.sh}, lines 1--10, and \path{web/backend/src/controllers/proxies.ts}, line 9. The helper also keeps the generated key assignments in \path{nodes/keypair} when it creates them.
+
+\path{scripts/local_vars.sh}, lines 11--18, documents optional logging variables. They cover generic gRPC logging, proxy logging, and node logging. Set them before the relevant process starts when you need more detail.
+
+\section{Inspect Runtime State Through HTTP}
+
+Use read-only API requests for these checks:
+
+\begin{longtable}{p{0.47\linewidth}p{0.38\linewidth}}
+\toprule
+Request & Purpose \\
+\midrule
+\endfirsthead
+\toprule
+Request & Purpose \\
+\midrule
+\endhead
+GET \path{/api/config/proxy} & Check the configured default proxy \\
+GET \path{/api/proxies} & List the stored proxy mappings \\
+GET \path{/api/evoting/forms/<FormID>} & Inspect one form \\
+GET \path{/api/evoting/transactions/<Token>} & Inspect transaction status \\
+\bottomrule
+\end{longtable}
+
+The system tests use \path{/api/config/proxy} as a reachability check. See \path{scripts/system-tests/common.sh}, lines 42--50. Proxy list and read routes are public. The transaction relay requires a session. Proxy writes also permit an empty-database bootstrap without a session.
+
+Use the system-test helpers when you need their authenticated session and request handling. See \path{web/backend/src/controllers/proxies.ts}, lines 11--16 and 35--118.

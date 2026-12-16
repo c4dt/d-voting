@@ -1,0 +1,608 @@
+\chapter{Direct DELA HTTP proxy API}
+\label{chap:reference-api}
+
+\section{Scope and conventions}
+\label{sec:api-scope}
+
+This chapter describes the HTTP handlers on a DELA node. It does not describe the Express backend API. The backend adds identities and signs some direct proxy requests. This chapter identifies those backend additions where they change the direct request format.
+
+This chapter uses \emph{form} for the API object that older documents call an election. All source paths use the repository root as their base. Line references describe source snapshot \sourcesnapshot{}.
+
+Controllers register the authoritative routes. The form, role, and transaction registrations appear in \path{contracts/evoting/controller/action.go}:179--209. The DKG registrations appear in \path{services/dkg/pedersen/controller/action.go}:279--293. The shuffle registration appears in \path{services/shuffle/neff/controller/action.go}:99--108. The shorter comments in \path{proxy/mod.go}:20--70 do not list every public path.
+
+\begin{important}
+The implementation takes precedence over \path{docs/api.md}. Older documentation uses different paths, fields, and response bodies for some operations.
+\end{important}
+
+The proxy DTOs generally have no JSON tags. Go therefore preserves the exported field capitalization in JSON. This chapter shows those exact field names. It uses three base64 terms with distinct meanings:
+
+\begin{description}[style=nextline]
+  \item[Padded base64url] Go \texttt{base64.URLEncoding}. This encoding carries signed payloads and transaction tokens.
+  \item[Standard base64] The default JSON representation of a Go \texttt{[]byte}. This encoding carries vote points and byte fields inside a decoded transaction token.
+  \item[Hexadecimal text] The representation of request signatures, form IDs, public keys, and some path parameters.
+\end{description}
+
+\section{Operational route inventory}
+\label{sec:api-routes}
+
+The proxy registers 21 operational method/path pairs. \Cref{tab:api-operational-routes} lists every pair. In the request column, \texttt{Signed<T>} means a \texttt{SignedRequest} envelope with inner JSON type \texttt{T}.
+
+{\small
+\setlength{\tabcolsep}{3pt}
+\begin{longtable}{@{}
+  >{\raggedright\arraybackslash}p{0.08\textwidth}
+  >{\raggedright\arraybackslash}p{0.29\textwidth}
+  >{\raggedright\arraybackslash}p{0.29\textwidth}
+  >{\raggedright\arraybackslash}p{0.25\textwidth}@{}}
+\caption{Direct proxy operational routes}
+\label{tab:api-operational-routes}\\
+\toprule
+Method & Path & Direct request & Success result \\
+\midrule
+\endfirsthead
+\toprule
+Method & Path & Direct request & Success result \\
+\midrule
+\endhead
+\texttt{POST} & \path{/evoting/addadmin} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info}, status 0 \\
+\texttt{POST} & \path{/evoting/removeadmin} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info} \\
+\texttt{GET} & \path{/evoting/adminlist} & No body & \texttt{Admins} string array \\
+\texttt{POST} & \path{/evoting/addoperator} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info}, status 0 \\
+\texttt{POST} & \path{/evoting/removeoperator} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info} \\
+\texttt{GET} & \path{/evoting/operatorlist} & No body & \texttt{Operators} string array \\
+\texttt{POST} & \path{/evoting/forms/{formID}/addowner} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info}, status 0 \\
+\texttt{POST} & \path{/evoting/forms/{formID}/removeowner} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info} \\
+\texttt{POST} & \path{/evoting/forms/{formID}/addvoter} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info}, status 0 \\
+\texttt{POST} & \path{/evoting/forms/{formID}/removevoter} & \texttt{Signed<Permission\-Operation\-Request>} & \texttt{Transaction\-Client\-Info} \\
+\texttt{POST} & \path{/evoting/forms} & \texttt{Signed<Create\-Form\-Request>} & \texttt{Create\-Form\-Response} \\
+\texttt{GET} & \path{/evoting/forms} & No body & \texttt{Forms\-Info} \\
+\texttt{GET} & \path{/evoting/forms/{formID}} & No body & \texttt{Get\-Form\-Response} \\
+\texttt{PUT} & \path{/evoting/forms/{formID}} & \texttt{Signed<Update\-Form\-Request>} & \texttt{Transaction\-Client\-Info} \\
+\texttt{DELETE} & \path{/evoting/forms/{formID}} & DELETE header and body & \texttt{Transaction\-Client\-Info} \\
+\texttt{POST} & \path{/evoting/forms/{formID}/vote} & \texttt{Signed<Cast\-Vote\-Request>} & \texttt{Transaction\-Client\-Info}, status 0 \\
+\texttt{GET} & \path{/evoting/transactions/{token}} & Token path parameter & New \texttt{Transaction\-Client\-Info} \\
+\texttt{POST} & \path{/evoting/services/dkg/actors} & \texttt{Signed<New\-DKG\-Request>} & Empty 200 response \\
+\texttt{GET} & \path{/evoting/services/dkg/actors/{formID}} & No body & \texttt{Get\-Actor\-Info} \\
+\texttt{PUT} & \path{/evoting/services/dkg/actors/{formID}} & \texttt{Signed<Update\-DKG>} & Empty 200 response \\
+\texttt{PUT} & \path{/evoting/services/shuffle/{formID}} & \texttt{Signed<Update\-Shuffle>} & Empty 200 response \\
+\bottomrule
+\end{longtable}
+}
+
+The form and permission handlers occupy \path{proxy/election.go}:86--623 and 625--977. The DKG handlers occupy \path{proxy/dkg.go}:40--206. The shuffle handler occupies \path{proxy/shuffle.go}:33--80. Transaction polling occupies \path{proxy/txnmanager/transaction.go}:68--207.
+
+\subsection{Empty service responses}
+
+A successful DKG actor creation returns no response body. The handler also returns an empty 200 response when the actor already exists. See \path{proxy/dkg.go}:40--84.
+
+The DKG \texttt{setup} action starts \texttt{a.Setup()} in a goroutine. The handler returns before that operation completes. The \texttt{computePubshares} action calls \texttt{a.ComputePubshares()} directly. It returns an empty 200 response when the call returns nil. See \path{proxy/dkg.go}:144--206.
+
+The shuffle handler calls \texttt{actor.Shuffle(formIDBytes, userID)}. It returns an empty 200 response when the call returns nil. This handler does not call the transaction manager and returns no token. See \path{proxy/shuffle.go}:33--80.
+
+\section{Mutation authentication and identity}
+\label{sec:api-authentication}
+
+\subsection{Signed request envelope}
+\label{sec:api-signed-envelope}
+
+Every operational POST and PUT uses the envelope in \cref{lst:signed-request}. GET and OPTIONS requests do not use it. DELETE uses the separate scheme in \cref{sec:api-delete}.
+
+\begin{lstlisting}[caption={Signed request JSON schema},label={lst:signed-request}]
+{
+  "Payload": "padded-base64url-of-inner-JSON",
+  "Signature": "hexadecimal-signature"
+}
+\end{lstlisting}
+
+The proxy processes a signed mutation in this order:
+
+\begin{enumerate}
+  \item The decoder reads the outer JSON object.
+  \item \texttt{GetAndVerify} rejects an empty \texttt{Payload}.
+  \item The proxy computes SHA-256 over the literal \texttt{Payload} string.
+  \item The proxy decodes the hexadecimal \texttt{Signature}.
+  \item The proxy verifies the signature with the configured public point.
+  \item The proxy decodes \texttt{Payload} with padded \texttt{base64.URLEncoding}.
+  \item The decoder reads the inner JSON DTO.
+\end{enumerate}
+
+The implementation appears in \path{proxy/types/signed.go}:18--92. The handlers call this logic before they process the inner command. Representative call sites appear in \path{proxy/election.go}:86--101, 148--163, and 243--259.
+
+These decoders do not check the request \texttt{Content-Type}. Invalid envelope JSON, invalid hexadecimal signatures, failed verification, invalid payload base64, and invalid inner JSON produce a structured 500 response. They do not produce 401 or 403 responses.
+
+\begin{note}
+The signature covers the base64url text in \texttt{Payload}. It does not cover the decoded inner JSON bytes directly.
+\end{note}
+
+\subsection{Backend identity additions}
+
+The web backend adds identity fields from its authenticated session before it signs an inner message. It adds \texttt{VoterID} for a vote. It adds \texttt{UserID} for other ordinary operations. It adds \texttt{PerformingUserID} for role operations under \path{/auth/*}. See \path{web/backend/src/controllers/dela.ts}:173--216.
+
+A direct proxy client must include these fields in the inner JSON. The backend normally supplies them for a browser client. \Cref{sec:api-request-dtos} lists the direct DTOs.
+
+For DKG creation and update, the backend reads an outer \texttt{Proxy} value to select a node. It then signs only \texttt{FormID} or \texttt{Action} for the direct request. The direct DKG DTOs do not contain \texttt{Proxy}. See \path{web/backend/src/controllers/dela.ts}:45--85 and \path{proxy/types/dkg.go}:3--11.
+
+\subsection{DELETE exception}
+\label{sec:api-delete}
+
+\texttt{DELETE /evoting/forms/{formID}} does not use \texttt{SignedRequest}. The client sends the hexadecimal signature in the raw \texttt{Authorization} header. The header has no \texttt{Bearer} prefix. The body contains the identity field \texttt{UserId}.
+
+\begin{lstlisting}[caption={DELETE body schema},label={lst:delete-request}]
+{
+  "UserId": "performing-user-id"
+}
+\end{lstlisting}
+
+The handler verifies the signature over the bytes of the hexadecimal \texttt{formID} path string. It does not decode the form ID before this verification. This handler does not hash that string before verification. It copies \texttt{UserId} into the contract command field \texttt{UserID}. See \path{proxy/election.go}:562--622.
+
+Malformed hexadecimal authorization text produces a structured 400 response. Failed signature verification produces a structured 403 response. The backend producer signs \texttt{Buffer.from(formID)} and sends the resulting hexadecimal header. See \path{web/backend/src/controllers/dela.ts}:129--170.
+
+\subsection{Contract permission checks}
+
+Envelope verification and contract permission checks occur at different times. The contract checks permissions when it executes an included transaction. \texttt{Contract.Execute} first matches the transaction identity access rule. It then dispatches the command. See \path{contracts/evoting/mod.go}:214--320.
+
+\Cref{tab:api-permissions} summarizes the command checks. A permission failure normally produces transaction status 2 during polling. The initial HTTP submission can still return status 0.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.42\textwidth}X@{}}
+\toprule
+Operation & Contract identity requirement \\
+\midrule
+Create form & \texttt{UserID} must identify an admin or operator. \\
+Open, close, combine, cancel, delete & The acting user must own the form or hold the admin role. \\
+Shuffle command & \texttt{UserID} must own the form or hold the admin role. \\
+Owner or voter modification & \texttt{PerformingUserID} must own the form or hold the admin role. \\
+Cast vote & \texttt{VoterID} must occur in \texttt{Form.Voters}. \\
+\bottomrule
+\end{tabularx}
+\caption{Contract permission checks after transaction inclusion}
+\label{tab:api-permissions}
+\end{table}
+
+The common form edit check appears in \path{contracts/evoting/evoting.go}:1001--1012. Voter membership appears in the same file at lines 281--304 and 1015--1036. Admin and operator operations have bootstrap behavior. The first addition initializes the relevant list with \texttt{TargetUserID}. Later operations check \texttt{PerformingUserID}.
+
+The contract refuses removal of the final admin. See \path{contracts/evoting/evoting.go}:865--998.
+
+\section{Request and response DTOs}
+\label{sec:api-dtos}
+
+\subsection{Mutation request DTOs}
+\label{sec:api-request-dtos}
+
+The following field views give the direct inner JSON DTOs. They use JSON capitalization. They are schemas rather than Go declarations.
+
+\begin{lstlisting}[caption={Mutation inner DTO fields},label={lst:api-request-dtos}]
+CreateFormRequest
+  UserID:        string
+  Configuration: Configuration
+
+PermissionOperationRequest
+  TargetUserID:     string
+  PerformingUserID: string
+
+CastVoteRequest
+  VoterID: string
+  Ballot:  array of { K: []byte, C: []byte }
+
+UpdateFormRequest
+  Action: string
+  UserID: string
+
+NewDKGRequest
+  FormID: string
+
+UpdateDKG
+  Action: string
+
+UpdateShuffle
+  Action: string
+  UserID: string
+\end{lstlisting}
+
+The form DTO declarations appear in \path{proxy/types/election.go}:7--46. The DKG declarations appear in \path{proxy/types/dkg.go}:3--11. The shuffle declaration appears in \path{proxy/types/shuffle.go}:3--7.
+
+\texttt{UpdateFormRequest.Action} accepts exactly \texttt{open}, \texttt{close}, \texttt{combineShares}, or \texttt{cancel}. See \path{proxy/election.go}:243--296. \texttt{UpdateDKG.Action} accepts \texttt{setup} or \texttt{computePubshares}. \texttt{UpdateShuffle.Action} accepts only \texttt{shuffle}. Unknown actions produce structured 400 responses.
+
+A vote represents each \texttt{K} and \texttt{C} byte slice as a standard-base64 JSON string. It does not use base64url for these fields.
+
+\begin{lstlisting}[caption={Vote JSON with one encrypted pair},label={lst:vote-json}]
+{
+  "VoterID": "voter-id",
+  "Ballot": [
+    {
+      "K": "standard-base64-point-bytes",
+      "C": "standard-base64-point-bytes"
+    }
+  ]
+}
+\end{lstlisting}
+
+The handler decodes the hexadecimal form ID and each point before it submits the vote command. See \path{proxy/election.go}:147--240.
+
+\subsection{Transaction return DTOs}
+
+\begin{lstlisting}[caption={Transaction return fields},label={lst:transaction-dtos}]
+TransactionClientInfo
+  Status: integer
+  Token:  string
+
+CreateFormResponse
+  FormID: string
+  Token:  string
+\end{lstlisting}
+
+The declarations appear in \path{proxy/txnmanager/mod.go}:47--55 and \path{proxy/types/election.go}:20--24. Most transaction submissions return \texttt{TransactionClientInfo} with initial status 0. Form creation instead returns \texttt{CreateFormResponse}. It has no \texttt{Status} field.
+
+The create handler computes \texttt{FormID} as lowercase hexadecimal SHA-256 of the transaction ID. See \path{proxy/election.go}:123--141. Integration code uses the same derivation in \path{integration/form.go}:49--79.
+
+\subsection{Form read DTOs}
+
+\begin{lstlisting}[caption={Form read fields},label={lst:form-read-dtos}]
+GetFormResponse
+  FormID:          string
+  Configuration:   Configuration
+  Status:          uint16
+  Pubkey:          string
+  Result:          []Ballot
+  Roster:          []string
+  ChunksPerBallot: int
+  BallotSize:      int
+  BallotVoters:    []string
+  Voters:          []string
+  Owners:          []string
+
+FormsInfo
+  Forms: []LightForm
+
+LightForm
+  FormID: string
+  Title:  Title
+  Status: uint16
+  Pubkey: string
+  Voters: []string
+  Owners: []string
+\end{lstlisting}
+
+The declarations appear in \path{proxy/types/election.go}:48--78. The handlers construct these responses in \path{proxy/election.go}:419--558.
+
+\texttt{Pubkey} contains hexadecimal text or an empty string. \texttt{Roster} contains node address strings. \texttt{Owners} and \texttt{Voters} contain identity strings. \texttt{BallotVoters} contains the collected suffragia voter IDs. The list handler removes the internal admin-list and operator-list IDs from \texttt{Forms}.
+
+Each \texttt{Result} element is a \texttt{Ballot}. Its fields are \texttt{SelectResultIDs}, \texttt{SelectResult}, \texttt{RankResultIDs}, \texttt{RankResult}, \texttt{TextResultIDs}, and \texttt{TextResult}. See \path{contracts/evoting/types/ballots.go}:19--41.
+
+The admin and operator list handlers return \texttt{Admins} and \texttt{Operators} arrays. They convert stored integer identities to decimal strings. The exact storage error \texttt{No list found} produces an empty array instead of an HTTP error. See \path{proxy/election.go}:682--698 and 756--774.
+
+\subsection{Actor status DTO}
+
+\begin{lstlisting}[caption={DKG actor status fields},label={lst:actor-dto}]
+GetActorInfo
+  Status: int
+  Error:  HTTPError
+
+HTTPError
+  Title:   string
+  Code:    int
+  Message: string
+  Args:    map or null
+\end{lstlisting}
+
+See \path{proxy/types/dkg.go}:13--16 and \path{proxy/types/election.go}:80--86. A successful status response still contains \texttt{Error}. Its zero value has an empty title and message, code 0, and null args.
+
+An actor status error does not change the HTTP 200 status. The handler sets \texttt{Error.Title} to \texttt{Setup failed}. It sets \texttt{Error.Message} to the stored error text and copies the status args. See \path{proxy/dkg.go}:114--137.
+
+\section{Configuration and ballot formats}
+\label{sec:api-formats}
+
+\subsection{Configuration reference}
+
+\Cref{tab:api-configuration} lists the fields that occur in create requests and read responses. The primary declaration appears in \path{contracts/evoting/types/election.go}:342--355. Nested question declarations appear in \path{contracts/evoting/types/ballots.go}:256--292, 450--460, 516--526, and 589--601.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.20\textwidth}X@{}}
+\toprule
+Type & Fields and purpose \\
+\midrule
+\texttt{Configuration} & \texttt{Title}, \texttt{Scaffold}, and \texttt{AdditionalInfo}. \texttt{Scaffold} contains \texttt{Subject} elements. \\
+\texttt{Title} & Language fields \texttt{En}, \texttt{Fr}, and \texttt{De}, plus \texttt{URL}. This value is an object. \\
+\texttt{Subject} & \texttt{ID}, \texttt{Title}, \texttt{Order}, \texttt{Subjects}, \texttt{Selects}, \texttt{Ranks}, and \texttt{Texts}. The \texttt{Subjects} field supports nesting. \\
+\texttt{Select} and \texttt{Rank} & Question identity, title, minimum and maximum counts, choices, and hint. Their fields include \texttt{ID}, \texttt{MaxN}, \texttt{MinN}, \texttt{Choices}, and \texttt{Hint}. \\
+\texttt{Text} & Question fields with \texttt{MaxLength} and \texttt{Regex} for the answer. \\
+\texttt{Choice} & \texttt{Choice} and \texttt{URL}. \\
+\texttt{Hint} & Language fields \texttt{En}, \texttt{Fr}, and \texttt{De}. \\
+\bottomrule
+\end{tabularx}
+\caption{Configuration types used by the HTTP API}
+\label{tab:api-configuration}
+\end{table}
+
+\subsection{Ballot HTTP reference}
+
+The HTTP vote body carries encrypted \texttt{K} and \texttt{C} point bytes. It does not carry the plaintext notation from \path{docs/ballot_encoding.md} directly. The plaintext notation uses question lines, a blank-line padding delimiter, and chunks of at most 29 bytes. See \path{docs/ballot_encoding.md}:7--22 and 49--73.
+
+The stored form computes \texttt{ChunksPerBallot} as the ceiling of \texttt{BallotSize/29}. See \path{contracts/evoting/types/election.go}:201--209. The vote command requires exactly that many encrypted pairs. See \path{contracts/evoting/evoting.go}:299--302.
+
+The plaintext parser accepts ranks from zero up to, but not including, \texttt{MaxN}. It uses -1 for an unanswered rank. See \path{contracts/evoting/types/ballots.go}:550--579. The select parser uses \texttt{strconv.ParseBool}, which accepts Go boolean spellings beyond only \texttt{0} and \texttt{1}. See \path{contracts/evoting/types/ballots.go}:482--513.
+
+Question IDs use string aliases. This parsing path does not enforce an eight-byte ID length. See \path{contracts/evoting/types/election.go}:23--24 and \path{contracts/evoting/types/ballots.go}:64--80.
+
+\section{Transaction submission and polling}
+\label{sec:api-transactions}
+
+\subsection{Submission semantics}
+
+\texttt{SubmitTxn} holds the manager mutex while it prepares the submission. It creates a native transaction for the evoting contract and requested command. It reads the last existing block index. It adds the transaction to the local pool. It returns the transaction ID and block index without waiting for a block. See \path{proxy/txnmanager/transaction.go}:209--235 and 302--327.
+
+\begin{important}
+An initial HTTP success confirms local pool submission. It does not confirm block inclusion or contract acceptance. Clients must poll the returned token for transaction-based operations.
+\end{important}
+
+A create client can receive a \texttt{FormID} before the form store contains the form. The client must wait for transaction status 1 before it reads the new form.
+
+\subsection{Token format}
+
+The \texttt{Token} string contains padded base64url of an inner JSON object. \Cref{lst:poll-token} shows the inner fields. The outer token encoding differs from the standard base64 used by its three byte fields.
+
+\begin{lstlisting}[caption={Decoded transaction token schema},label={lst:poll-token}]
+{
+  "Status": 0,
+  "TransactionID": "standard-base64-bytes",
+  "LastBlockIdx": 0,
+  "Time": 0,
+  "Hash": "standard-base64-bytes",
+  "Signature": "standard-base64-bytes"
+}
+\end{lstlisting}
+
+\texttt{Time} is an \texttt{int64} Unix-seconds value. \texttt{TransactionID}, \texttt{Hash}, and \texttt{Signature} are Go byte slices. Their inner JSON representation is standard base64. See \path{proxy/txnmanager/mod.go}:37--55 and \path{proxy/txnmanager/transaction.go}:247--284.
+
+The token hash covers one status byte, the raw transaction ID, decimal \texttt{LastBlockIdx}, and decimal \texttt{Time} in that order. See \path{proxy/txnmanager/transaction.go}:329--338. The manager signs this token with its node signer. Ordinary signed request verification uses the separately configured proxy key point. The constructor receives both values in \path{contracts/evoting/controller/action.go}:175--177.
+
+\subsection{Polling procedure and token replacement}
+
+A client polls \texttt{GET /evoting/transactions/{token}} without a signed request envelope. The handler performs these operations:
+
+\begin{enumerate}
+  \item Decode the token with padded base64url.
+  \item Decode the inner JSON object.
+  \item Require embedded \texttt{Status} 0.
+  \item Validate the embedded \texttt{Hash} and \texttt{Signature}.
+  \item Apply the timestamp checks.
+  \item Scan transaction results from \texttt{LastBlockIdx} forward.
+  \item Return a new \texttt{TransactionClientInfo} with a newly timestamped and signed token.
+\end{enumerate}
+
+The status result rules are:
+
+\begin{itemize}
+  \item An accepted matching transaction result returns status 1.
+  \item A rejected matching transaction result returns status 2.
+  \item An unavailable block returns status 0 and stores index \texttt{idx-1} for the next check.
+  \item Status 1 and status 2 both use HTTP 200.
+\end{itemize}
+
+See \path{proxy/txnmanager/transaction.go}:68--207.
+
+\begin{important}
+Replace the pending token with every \texttt{response.Token}. Do not reuse the previous token. A token returned with status 1 or 2 cannot start another poll because the handler accepts only embedded status 0.
+\end{important}
+
+The frontend implements this replacement rule in \path{web/frontend/src/pages/form/components/utils/TransactionPoll.ts}:1--47. It resolves on status 1 and throws \texttt{Transaction Rejected} on status 2. Consumers use one-second intervals and operation-specific attempt limits. Examples appear in \path{web/frontend/src/pages/form/components/FormForm.tsx}:109--132 and \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx}:296--321.
+
+\subsection{Literal timeout behavior}
+
+The code defines \texttt{maxTimeTransactionCheck = 10 * time.Minute}. It compares \texttt{time.Now().Unix()-content.Time} in seconds directly with \texttt{int64(maxTimeTransactionCheck)}. See \path{proxy/txnmanager/transaction.go}:30--32 and 102--111.
+
+\begin{warning}
+The constant name does not produce a ten-minute comparison in elapsed seconds. Maintain client behavior from the code, not from the constant name.
+\end{warning}
+
+When the literal expiry condition succeeds, the handler returns HTTP 200 with transaction status 2. The new token has \texttt{LastBlockIdx} 0. A future timestamp produces plain-text HTTP 500 with \texttt{the transaction is from the future}. The expiry check occurs before the future check. Token validation occurs before both checks.
+
+\section{Status domains}
+\label{sec:api-status-domains}
+
+The API exposes three unrelated numeric status domains. Do not apply the values from one domain to another.
+
+\subsection{Transaction status}
+
+\begin{table}[htbp]
+\centering
+\begin{tabularx}{\textwidth}{@{}r l X@{}}
+\toprule
+Value & Name & API meaning \\
+\midrule
+0 & \texttt{Unknown} & The transaction has no known final result. A submission response starts here. \\
+1 & \texttt{Included} & The transaction result reports acceptance. \\
+2 & \texttt{Rejected} & The transaction result reports rejection. The literal timeout also returns this value. \\
+\bottomrule
+\end{tabularx}
+\caption{Transaction status values}
+\label{tab:transaction-status}
+\end{table}
+
+These values appear in \path{proxy/txnmanager/mod.go}:25--35. \texttt{CreateFormResponse} has no transaction \texttt{Status} field.
+
+\subsection{Form status}
+
+\begin{table}[htbp]
+\centering
+\begin{tabularx}{\textwidth}{@{}r l X@{}}
+\toprule
+Value & Name & Lifecycle position \\
+\midrule
+0 & \texttt{Initial} & The contract stored the form. The form is not open for votes. \\
+1 & \texttt{Open} & The form accepts votes from listed voters. \\
+2 & \texttt{Closed} & The form no longer accepts votes. Shuffle commands can operate. \\
+3 & \texttt{ShuffledBallots} & The shuffle threshold completed. Public shares can follow. \\
+4 & \texttt{PubSharesSubmitted} & The public-share threshold completed. Combine can operate. \\
+5 & \texttt{ResultAvailable} & The contract stored decrypted ballots and results. \\
+6 & \texttt{Canceled} & An authorized user canceled the form. \\
+\bottomrule
+\end{tabularx}
+\caption{Form status values}
+\label{tab:form-status}
+\end{table}
+
+These values appear in \path{contracts/evoting/types/election.go}:26--44. Form GET and list responses expose this domain. They do not expose transaction inclusion status.
+
+\subsection{DKG actor status}
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{@{}r l r l@{}}
+\toprule
+Value & Name & Value & Name \\
+\midrule
+0 & \texttt{Initialized} & 4 & \texttt{Responding} \\
+1 & \texttt{Setup} & 5 & \texttt{Certifying} \\
+2 & \texttt{Failed} & 6 & \texttt{Certified} \\
+3 & \texttt{Dealing} & & \\
+\bottomrule
+\end{tabular}
+\caption{Status values for DKG actors}
+\label{tab:dkg-status}
+\end{table}
+
+These values appear in \path{services/dkg/mod.go}:8--35. Only the GET response for a DKG actor uses this domain.
+
+\section{Form lifecycle through the API}
+\label{sec:api-lifecycle}
+
+Transaction-based lifecycle changes occur only after transaction inclusion. The direct service calls have their own completion behavior. \Cref{sec:api-routes} describes that behavior.
+
+\begin{description}[style=nextline]
+  \item[Create] The accepted command stores an \texttt{Initial} form. It captures the roster and computes \texttt{BallotSize} from \texttt{Configuration.MaxBallotSize}. It makes the creator the initial owner. It initializes empty voter and result collections. It adds the form ID to metadata. See \path{contracts/evoting/evoting.go}:85--161.
+  \item[Initialize the actor] POST actor creation initializes the service actor. The separate \texttt{setup} action runs asynchronously in the handler. Clients inspect the GET response for actor status. See \path{proxy/dkg.go}:40--84 and 144--185.
+  \item[Open] The command requires \texttt{Initial} status and an authorized editor. It requires an existing DKG actor and its public key. Success sets \texttt{Open}. See \path{contracts/evoting/evoting.go}:204--265.
+  \item[Vote] The command requires \texttt{Open} status, voter membership, and the exact encrypted pair count. A repeated voter ID replaces that voter's ciphertext. It does not append another voter ID. See \path{contracts/evoting/evoting.go}:268--321 and \path{contracts/evoting/types/suffragia.go}:38--49.
+  \item[Close] The command requires \texttt{Open} status, an authorized editor, and more than one ballot. It reports \texttt{at least two ballots are required} when the count is insufficient. Success sets \texttt{Closed}. See \path{contracts/evoting/evoting.go}:537--585.
+  \item[Shuffle] Shuffle commands require \texttt{Closed} status and an authorized editor. The form becomes \texttt{ShuffledBallots} when the shuffle instance count reaches its threshold. See \path{contracts/evoting/evoting.go}:324--359 and 474--489.
+  \item[Submit public shares] Contract registration requires \texttt{ShuffledBallots}. The form becomes \texttt{PubSharesSubmitted} when the registration count reaches its threshold. See \path{contracts/evoting/evoting.go}:588--697.
+  \item[Combine shares] The proxy first requires \texttt{PubSharesSubmitted}. The contract repeats that check and checks the editor identity. Success stores decrypted ballots and sets \texttt{ResultAvailable}. See \path{proxy/election.go}:353--390 and \path{contracts/evoting/evoting.go}:700--779.
+  \item[Cancel] An authorized editor can cancel from any source state in this command. The command has no source-state guard. Success sets \texttt{Canceled}. See \path{contracts/evoting/evoting.go}:782--823.
+  \item[Delete] An authorized editor can delete without a source-state guard. The command removes the form and its metadata ID. See \path{contracts/evoting/evoting.go}:825--863.
+  \item[Change owners or voters] The management command checks the editor identity. It has no form-status guard. See \path{contracts/evoting/evoting.go}:1113--1220.
+\end{description}
+
+The main integration scenario waits for \texttt{Closed}, \texttt{ShuffledBallots}, \texttt{PubSharesSubmitted}, and \texttt{ResultAvailable} in that order. See \path{integration/integration_test.go}:97--137.
+
+\section{Error responses}
+\label{sec:api-errors}
+
+\subsection{Structured errors}
+
+The proxy has two structured error families. The shared handler helpers use the common message \texttt{A problem occurred on the proxy}. Their \texttt{Args} include at least \texttt{error}, \texttt{url}, and \texttt{method}. \Cref{tab:api-error-helpers} gives their status and title values.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}l r l X@{}}
+\toprule
+Helper & HTTP & Title & Common message \\
+\midrule
+\texttt{BadRequestError} & 400 & \texttt{bad request} & \texttt{A problem occurred on the proxy} \\
+\texttt{ForbiddenError} & 403 & \texttt{not authorized / forbidden} & \texttt{A problem occurred on the proxy} \\
+\texttt{NotFoundErr} & 404 & \texttt{not found} & \texttt{A problem occurred on the proxy} \\
+\texttt{InternalError} & 500 & \texttt{Internal server error} & \texttt{A problem occurred on the proxy} \\
+\bottomrule
+\end{tabularx}
+\caption{Shared proxy error helpers}
+\label{tab:api-error-helpers}
+\end{table}
+
+These helpers return indented JSON with \texttt{Content-Type: application/json; charset=utf-8}. They also set \texttt{X-Content-Type-Options: nosniff}. See \path{proxy/mod.go}:113--155.
+
+Generic route fallbacks use different titles and messages. An unknown route returns 404 with title \texttt{Not found} and message \texttt{The requested endpoint was not found}. A known path with a disallowed method returns 405 with title \texttt{Not allowed} and message \texttt{The requested endpoint was not allowed}. Both include URL and method args. See \path{proxy/mod.go}:73--111.
+
+\subsection{Plain-text and operation-specific errors}
+
+Many handlers call \texttt{http.Error} directly. Their responses use plain text instead of the structured JSON schema. \Cref{tab:api-specific-errors} lists distinctions that affect clients and maintainers.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.39\textwidth}p{0.12\textwidth}X@{}}
+\toprule
+Condition & HTTP & Format or text \\
+\midrule
+Signed envelope decode or verification failure & 500 & Structured \texttt{InternalError}. \\
+DELETE malformed authorization hex & 400 & Structured \texttt{BadRequestError}. \\
+DELETE failed signature verification & 403 & Structured \texttt{ForbiddenError}. \\
+Unknown form, shuffle, or DKG action & 400 & Structured bad request. \\
+Combine before \texttt{PubSharesSubmitted} & 401 & Plain text: \texttt{the submission of public shares must be over!}. \\
+Form not found in vote, edit, delete, or membership paths & 404 & Plain text. \\
+Malformed encrypted \texttt{K} or \texttt{C} point & 500 & Plain text. \\
+DKG create malformed or empty form ID & 400 & Plain text. \\
+DKG actor listen failure & 500 & Plain text. \\
+Malformed form ID for a DKG actor GET & 400 & Structured bad request. \\
+Missing actor for a DKG actor GET & 404 & Structured not found with \texttt{actor not found}. \\
+DKG update malformed form ID & 400 & Plain text. \\
+DKG update missing actor & 500 & Plain text: \texttt{actor does not exist}. \\
+Shuffle malformed form ID & 500 & Plain text. \\
+Poll token malformed base64, JSON, or future time & Usually 500 & Plain text. \\
+Poll token invalid content or nonzero embedded status & 400 & Plain text prefixed with \texttt{Invalid content:}. \\
+\bottomrule
+\end{tabularx}
+\caption{Operation-specific error behavior}
+\label{tab:api-specific-errors}
+\end{table}
+
+Sources for these cases appear in \path{proxy/election.go}:147--296, 353--390, and 562--622. DKG cases appear in \path{proxy/dkg.go}:40--206. Shuffle cases appear in \path{proxy/shuffle.go}:33--80. Polling cases appear in \path{proxy/txnmanager/transaction.go}:68--170.
+
+Transaction rejection does not create an HTTP error. The poll response uses HTTP 200 with status 2. Contract errors such as insufficient ballots therefore appear through polling, not through the initial submission response.
+
+\section{CORS behavior}
+\label{sec:api-cors}
+
+The proxy registers exactly six OPTIONS routes:
+
+\begin{itemize}
+  \item \texttt{OPTIONS /evoting/adminlist}
+  \item \texttt{OPTIONS /evoting/operatorlist}
+  \item \texttt{OPTIONS /evoting/forms}
+  \item \texttt{OPTIONS /evoting/forms/{formID}}
+  \item \texttt{OPTIONS /evoting/services/dkg/actors}
+  \item \texttt{OPTIONS /evoting/services/dkg/actors/{formID}}
+\end{itemize}
+
+The registrations appear in \path{contracts/evoting/controller/action.go}:183--199 and \path{services/dkg/pedersen/controller/action.go}:284--288.
+
+Each route calls \texttt{AllowCORS}. It sets \texttt{Access-Control-Allow-Origin: *} and \texttt{Access-Control-Allow-Headers: *}. It then returns an implicit empty 200 response. It does not set \texttt{Access-Control-Allow-Methods}. See \path{proxy/mod.go}:157--162.
+
+The proxy does not register OPTIONS for vote, transaction polling, shuffle, or the other role mutations. The list endpoints \texttt{adminlist} and \texttt{operatorlist} are the only role-related OPTIONS routes.
+
+CORS also varies among operational handlers. Form, Forms, AdminList, OperatorList, and DKG Actor GET set public CORS headers explicitly. Transaction-status GET and shuffle do not set those headers explicitly. No single middleware applies identical CORS behavior to every route.
+
+\section{Legacy documentation discrepancies}
+\label{sec:api-doc-differences}
+
+Maintainers should use the current implementation for generated clients and integration procedures. \Cref{tab:api-doc-differences} summarizes the relevant differences in \path{docs/api.md}.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.22\textwidth}X@{}}
+\toprule
+Legacy location & Current implementation difference \\
+\midrule
+\path{docs/api.md}:356--454 & Four membership paths use singular \path{/evoting/form/...}. The registered paths use plural \path{/evoting/forms/...}. \\
+\path{docs/api.md}:92--115 & The create description omits inner \texttt{UserID}. The direct DTO requires it. The backend normally adds it. \\
+\path{docs/api.md}:153--302 & Form update and shuffle descriptions omit \texttt{UserID}. Both direct DTOs contain it. \\
+\path{docs/api.md}:456--546 & DKG examples contain malformed \texttt{Proxy:} notation. Direct DKG DTOs contain only \texttt{FormID} or \texttt{Action}. The backend uses outer \texttt{Proxy} only to select a node. \\
+\path{docs/api.md}:153--302 and 456--546 & Documented DKG-init and shuffle token bodies do not exist. DKG create, DKG update, and shuffle return empty 200 responses. \\
+\path{docs/api.md}:64--90 & The general status material mixes transaction, form, and DKG values. The three domains have separate meanings. Create-form success has no \texttt{Status}. Transaction status includes rejection value 2. \\
+\path{docs/api.md}:77--90 & The token description calls byte fields hexadecimal and Time unsigned. Decoded token JSON uses standard base64 byte fields and \texttt{int64} Time. \\
+\path{docs/api.md}:548--573 & The polling description omits mandatory token replacement and the rule that clients cannot poll final-status tokens again. \\
+\path{docs/api.md}:331--354 & The form-list schema omits \texttt{Voters} and \texttt{Owners}. It also misrepresents structured \texttt{Title} and form-lifecycle \texttt{Status}. \\
+\path{docs/api.md}:64--90 & The general error material does not cover the mixture of structured JSON, plain-text errors, and operation-specific HTTP codes. \\
+Entire \path{docs/api.md} & The document omits all six OPTIONS routes and their exact headers. \\
+\bottomrule
+\end{tabularx}
+\caption{Legacy API documentation differences}
+\label{tab:api-doc-differences}
+\end{table}
+
+The signed-message description in \path{docs/msg_sig.md}:18--44 broadly matches the ordinary envelope. Exact clients must still use padded base64url and hexadecimal \texttt{Signature} text. Not every API request uses that envelope. GET, DELETE, and OPTIONS follow the rules in this chapter.

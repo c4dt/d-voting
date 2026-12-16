@@ -1,0 +1,103 @@
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,fit,positioning,shapes.geometric}
+\usepackage{hyperref}
+\usepackage{cleveref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!45!black,
+  urlcolor=blue!45!black,
+  citecolor=blue!45!black,
+  pdftitle={D-Voting Maintainer Manual},
+  pdfauthor={D-Voting contributors},
+  pdfsubject={Maintenance documentation for the D-Voting source tree}
+}
+
+\setlist{itemsep=0.25em,topsep=0.4em}
+\setenumerate{label=\arabic*.,ref=\arabic*}
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{0pt}
+\setcounter{tocdepth}{2}
+\setcounter{secnumdepth}{3}
+
+\lstdefinestyle{dvoting}{
+  basicstyle=\small\ttfamily,
+  breaklines=true,
+  breakatwhitespace=false,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  frame=single,
+  framesep=2mm,
+  xleftmargin=2mm,
+  xrightmargin=2mm,
+  aboveskip=0.8em,
+  belowskip=0.8em
+}
+\lstset{style=dvoting}
+
+\newenvironment{warning}
+  {\begin{quote}\noindent\textbf{Warning.}\ }
+  {\end{quote}}
+\newenvironment{important}
+  {\begin{quote}\noindent\textbf{Important.}\ }
+  {\end{quote}}
+\newenvironment{note}
+  {\begin{quote}\noindent\textbf{Note.}\ }
+  {\end{quote}}
+
+\tikzset{
+  component/.style={
+    rectangle,
+    rounded corners,
+    draw=blue!45!black,
+    fill=blue!6,
+    align=center,
+    minimum height=9mm,
+    inner sep=2.5mm
+  },
+  store/.style={
+    cylinder,
+    shape border rotate=90,
+    aspect=0.25,
+    draw=orange!60!black,
+    fill=orange!8,
+    align=center,
+    minimum height=12mm,
+    inner sep=2mm
+  },
+  state/.style={
+    rectangle,
+    rounded corners,
+    draw=blue!45!black,
+    fill=blue!6,
+    align=center,
+    minimum height=9mm,
+    inner sep=2mm
+  },
+  terminal/.style={
+    rectangle,
+    rounded corners,
+    draw=orange!60!black,
+    fill=orange!8,
+    align=center,
+    minimum height=9mm,
+    inner sep=2mm
+  },
+  flow/.style={-{Latex[length=2.5mm]},thick,draw=black!70},
+  dashedflow/.style={-{Latex[length=2.5mm]},thick,dashed,draw=black!60}
+}
+
+\newcommand{\sourcesnapshot}{\texttt{db5f00c23c64c5eb3a3299ac5c23a927f3eff9be}}

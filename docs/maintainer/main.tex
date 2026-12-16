@@ -1,0 +1,65 @@
+\documentclass[11pt,a4paper]{report}
+\input{preamble}
+
+\title{D-Voting\\[0.5em]\Large Maintainer Manual}
+\author{D-Voting contributors}
+\date{Source snapshot: \texttt{db5f00c}\\16 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This manual describes the D-Voting source tree for software engineers who maintain it. It gives development tutorials, task-oriented procedures, technical references, and architectural explanations. The text describes the implementation at the stated source snapshot. It does not explain cryptographic protocols or assess system security.
+\end{abstract}
+
+\tableofcontents
+
+\chapter*{About this manual}
+\addcontentsline{toc}{chapter}{About this manual}
+
+\section*{Audience and scope}
+This manual assumes that the reader can maintain Go, TypeScript, React, and Express applications. The reader must also know basic shell and Docker commands. This manual defines project-specific terms when they first occur.
+
+The manual covers the node, smart contract, services, HTTP interfaces, web applications, development scripts, tests, and persistent state. Related protocols are outside its scope. Security features appear only when the source implements or configures them. This manual does not provide a security analysis.
+
+\begin{warning}
+The root \path{README.md} states that the project is under development. Do not use this source snapshot for real forms.
+\end{warning}
+
+\section*{Diátaxis structure}
+The four main parts have different purposes:
+\begin{description}[style=nextline]
+  \item[Tutorials] Teach a maintainer through a working development task.
+  \item[How-to guides] Solve a specific development or operations problem.
+  \item[Reference] Describe commands, interfaces, states, configuration, and source structure.
+  \item[Explanation] Explain component boundaries and data flow.
+\end{description}
+
+Use a tutorial for the first setup. Use a how-to guide when you know the required result. Use the reference for exact values. Use the explanation before you change component boundaries.
+
+\section*{Source conventions}
+Paths are relative to the repository root unless the text gives another base. Shell commands start at the repository root unless a procedure changes the directory. Source references use file paths and line numbers. Line numbers describe snapshot \sourcesnapshot{} and can change in later revisions.
+
+The manual separates observations from recommendations. It does not claim that source inspection replaced runtime verification. The documentation task did not compile the LaTeX sources or execute the documented project commands.
+
+\part{Tutorials}
+\input{tutorials}
+
+\part{How-to guides}
+\input{how-to-development}
+\input{how-to-operations}
+
+\part{Reference}
+\input{reference-core}
+\input{reference-api}
+\input{reference-web}
+\input{reference-testing}
+
+\part{Explanation}
+\input{explanation-architecture}
+\input{explanation-design}
+
+\appendix
+\input{appendix}
+
+\end{document}

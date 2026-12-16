@@ -1,0 +1,405 @@
+\chapter{Web frontend and backend}
+\label{chap:reference-web}
+
+This chapter describes the current browser application and Express backend. It identifies source entry points, data flows, interfaces, state, and configuration. It also separates development mocks from real services.
+
+\section{Source layout and dependencies}
+\label{sec:web-source-layout}
+
+The frontend uses React 17, TypeScript, and Create React App. React Router 6 defines browser routes. The application also uses React Context, Tailwind CSS, Headless UI, Heroicons, and i18next. Yup and AJV validate form configurations. The \path{@dedis/kyber} package encrypts ballots in the browser.
+
+MSW supplies development mocks. These dependencies appear in \path{web/frontend/package.json}:16--65.
+
+The backend uses Express 4 and TypeScript through \path{ts-node}. It uses \path{oauth4webapi} for Microsoft Entra OpenID Connect. It uses \path{express-session} and \path{memorystore} for sessions. Casbin and Sequelize provide policy checks and PostgreSQL access. LMDB stores proxy mappings.
+
+Axios sends requests to DELA. These dependencies appear in \path{web/backend/package.json}:23--61.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Primary web source locations}
+  \label{tab:web-source-layout}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.40\textwidth}X@{}}
+    \toprule
+    Location & Responsibility \\
+    \midrule
+    \path{web/frontend/src/index.tsx} & Starts mocks, loads identity and proxy data, derives global roles, and creates providers. See lines 15--20 and 215--320. \\
+    \path{web/frontend/src/layout} & Contains application routes, navigation, profile controls, and shared layout. See \path{web/frontend/src/layout/App.tsx}:33--106 and \path{web/frontend/src/layout/NavBar.tsx}:73--100,220--264. \\
+    \path{web/frontend/src/pages} & Contains session, administration, form, result, and ballot pages. \\
+    \path{web/frontend/src/components} & Contains shared fetch hooks, contexts, endpoints, and interface components. \\
+    \path{web/frontend/src/mocks} & Contains shared MSW handlers, seed data, the browser worker, and the Node server. \\
+    \path{web/frontend/tests} & Contains Playwright specifications, fixtures, and route mocks. \\
+    \path{web/backend/src/Server.ts} & Configures Express middleware and mounts routers. See lines 21--56. \\
+    \path{web/backend/src/controllers} & Contains authentication, user-policy, proxy, and DELA relay controllers. \\
+    \path{web/backend/src/session.ts} & Creates the session store and tracks SCIPER session identifiers. See lines 5--25. \\
+    \path{web/backend/src/authManager.ts} & Creates the Casbin enforcer and defines policy vocabulary. See lines 4--108. \\
+    \path{web/backend/src/migration.sql} & Initializes PostgreSQL policy storage and seed policies. See lines 1--109. \\
+    \path{web/backend/src/cli.ts} & Provides policy, key, voter-import, ballot, and development voting commands. See lines 19--274. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Package entry points}
+
+The frontend scripts include \texttt{start}, \texttt{start-https}, \texttt{build}, and \texttt{test}. They also include ESLint and Prettier commands. The exact commands appear in \path{web/frontend/package.json}:5--15. The \texttt{test} script invokes the Create React App test runner.
+
+The backend scripts include \texttt{start}, \texttt{start-dev}, \texttt{keygen}, ESLint, and Prettier. The \texttt{start} script loads \path{web/backend/config.env} through \path{dotenv/config}. The development script uses nodemon. See \path{web/backend/package.json}:7--16 and \path{web/backend/nodemon.json}:1--6.
+
+The backend \texttt{test} script prints \texttt{Error: no test specified} and exits with status 1. This script does not run a test suite. See \path{web/backend/package.json}:7--16.
+
+\section{Frontend initialization and browser routes}
+\label{sec:web-frontend-routes}
+
+\subsection{Initialization sequence}
+
+The frontend performs this sequence during startup:
+
+\begin{enumerate}
+  \item The entry point starts MSW outside production unless \path{REACT_APP_NOMOCK} equals \texttt{on}. See \path{web/frontend/src/index.tsx}:15--20.
+  \item The entry point reads \texttt{sessionStorage.proxy}. It requests \path{/api/config/proxy} when that value is absent. See \path{web/frontend/src/index.tsx}:215--229.
+  \item The entry point requests \path{/api/personal_info}. It converts an HTTP 401 response to anonymous local state. See \path{web/frontend/src/index.tsx}:231--260.
+  \item The entry point requests the DELA admin and operator lists directly. It derives the global role flags. See \path{web/frontend/src/index.tsx}:262--289.
+  \item The entry point stores Casbin authorizations in the authentication context. It then renders the providers or a bootstrap error. See \path{web/frontend/src/index.tsx}:291--320.
+\end{enumerate}
+
+This inspection found no frontend source that writes \texttt{sessionStorage.proxy}. Do not assume that bootstrap saves the default proxy in that location. See \path{web/frontend/src/index.tsx}:215--229.
+
+\subsection{Route inventory}
+
+The \texttt{RequireAuth} component redirects an anonymous user to \path{/login}. It redirects a logged-in user without the required role to \path{/403}. See \path{web/frontend/src/layout/App.tsx}:33--54.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.65\textwidth}@{}}
+  \caption{Browser routes implemented by the frontend}
+  \label{tab:web-browser-routes}\\
+  \toprule
+  Route & Access and page behavior \\
+  \midrule
+  \endfirsthead
+  \toprule
+  Route & Access and page behavior \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{2}{r@{}}{Continued on next page}\\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+  \path{/} & Public home page. \\
+  \path{/about} & Public information page. \\
+  \path{/form/index} & Public form index. The page selects the Open filter by default. See \path{web/frontend/src/pages/form/Index.tsx}:19--69. \\
+  \path{/form/create} & Requires a logged-in operator. The page renders the form editor. See \path{web/frontend/src/pages/form/New.tsx}:6--17. \\
+  \path{/admin} & Requires a logged-in operator. Some page components require the admin flag. See \path{web/frontend/src/pages/admin/Admin.tsx}:24--38,69--122. \\
+  \path{/forms/:formId} & Requires login. The page displays form data, lifecycle actions, roles, and DKG state. See \path{web/frontend/src/pages/form/Show.tsx}:57--315. \\
+  \path{/forms/:formId/result} & Public result page. See \path{web/frontend/src/pages/form/Result.tsx}:23--153. \\
+  \path{/ballot/show/:formId} & Requires login. The page also requires an Open form and the form voter role. See \path{web/frontend/src/pages/ballot/Show.tsx}:119--175. \\
+  \path{/login} & Displays login guidance and an HTTP 401 client message. See \path{web/frontend/src/pages/session/Login.tsx}:17--25. \\
+  \path{/logged} & Handles the post-login redirect and flash message. See \path{web/frontend/src/pages/session/Logged.tsx}:15--29. \\
+  \path{/403} & Public authorization-failure page. \\
+  \texttt{*} & Displays the not-found page. \\
+\end{longtable}
+
+All route guards in this table appear in \path{web/frontend/src/layout/App.tsx}:67--106. These guards control browser rendering. They do not replace backend or DELA checks.
+
+The route constants in \path{web/frontend/src/Routes.ts}:1--14 include \texttt{ROUTE\_BALLOT\_CAST}. The current route inventory omits that constant. Use \path{web/frontend/src/layout/App.tsx}:67--106 as the effective browser route reference.
+
+\section{Component and data flow}
+\label{sec:web-component-data-flow}
+
+\subsection{Read and mutation paths}
+
+The frontend centralizes endpoint strings in \path{web/frontend/src/components/utils/Endpoints.tsx}:4--47. The \texttt{useForm} hook reads a form directly from the selected DELA proxy. It exposes configuration, status, roster, public key, results, ballot sizes, voters, and owners. See \path{web/frontend/src/components/utils/useForm.tsx}:10--61.
+
+The public form index reads the DELA form collection directly. It calls \texttt{setFormAuth} for each form before it filters the displayed status. See \path{web/frontend/src/pages/form/Index.tsx}:19--69 and \path{web/frontend/src/utils/auth.ts}:23--34.
+
+The form list hides a blocklisted form from a non-manager. A manager can still see that form. The row displays management links only for a manager. See \path{web/frontend/src/pages/form/components/FormRow.tsx}:14--57.
+
+Most mutations use backend paths below \path{/api/evoting}. The backend adds identity data and signs those requests. The browser reads public status directly from DELA during action polling. See \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx}:136--229 and \path{web/backend/src/controllers/dela.ts}:173--217.
+
+Action polling uses one-second intervals and 20 attempts. Form creation and deletion poll transaction tokens at one-second intervals for 30 attempts. The generic post helper permits 600 transaction polls. See \path{web/frontend/src/pages/form/components/utils/PollStatus.ts}:5--100, \path{web/frontend/src/pages/form/components/utils/TransactionPoll.ts}:1--47, and \path{web/frontend/src/components/utils/usePostCall.tsx}:5--39.
+
+\subsection{Form creation and lifecycle}
+
+The form editor marshals and validates a configuration with Yup. It sends the configuration to \path{/api/evoting/forms}. After transaction completion, it requests \path{/api/evoting/authorizations} with the new form ID. It then opens the form details page. See \path{web/frontend/src/pages/form/components/FormForm.tsx}:73--140.
+
+The JSON import control applies AJV and Yup validation. The JSON schema and Yup rules define multilingual titles, select choices, rank limits, and text constraints. See \path{web/frontend/src/pages/form/components/UploadFile.tsx}:10--45 and \path{web/frontend/src/schema/configurationValidation.ts}:3--223.
+
+The frontend defines these numeric form states:
+
+\begin{center}
+  \begin{tabularx}{0.94\textwidth}{@{}>{\raggedright\arraybackslash}p{0.36\textwidth}r>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Status & Value & Related interface action \\
+    \midrule
+    \texttt{Initial} & 0 & Initialize DKG. \\
+    \texttt{Open} & 1 & Close or cancel the form. \\
+    \texttt{Closed} & 2 & Shuffle ballots. \\
+    \texttt{ShuffledBallots} & 3 & Compute public shares. \\
+    \texttt{PubSharesSubmitted} & 4 & Combine shares. \\
+    \texttt{ResultAvailable} & 5 & Display the result. \\
+    \texttt{Canceled} & 6 & No lifecycle successor in the action controls. \\
+    \texttt{Initialized} & 7 & Run DKG setup. \\
+    \texttt{Setup} & 8 & Open the form. \\
+    \bottomrule
+  \end{tabularx}
+\end{center}
+
+The status values and action names appear in \path{web/frontend/src/types/form.ts}:3--47. The implemented action names are \texttt{initialize}, \texttt{setup}, \texttt{open}, \texttt{close}, \texttt{shuffle}, \texttt{computePubshares}, \texttt{combineShares}, and \texttt{cancel}. The interface labels public-share computation as decryption. Separate controls delete the form and manage owners or voters. See \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx}:256--545 and 561--735.
+
+The details page stores ongoing setup state by form ID in local storage. It removes that state at lifecycle milestones. See \path{web/frontend/src/pages/form/Show.tsx}:57--195.
+
+\subsection{Ballot creation and result display}
+
+The ballot encoder serializes select, rank, and text answers. It base64-encodes identifiers and text answers. It adds random padding and limits the plaintext to 29 bytes per chunk. See \path{web/frontend/src/pages/ballot/components/VoteEncode.tsx}:13--69.
+
+The ballot encryptor embeds each chunk as a curve point $M$. It selects a random scalar $k$ and calculates $K=kG$, $S=kP$, and $C=S+M$. Here $P$ is the form public key. The ballot page submits the K/C pairs to the backend vote endpoint. See \path{web/frontend/src/pages/ballot/components/VoteEncrypt.tsx}:4--20 and \path{web/frontend/src/pages/ballot/Show.tsx}:30--105.
+
+Client validation enforces select and text rules. Rank validation remains a TODO in this source snapshot. See \path{web/frontend/src/pages/ballot/components/ValidateAnswers.ts}:6--87.
+
+The public result page groups select, rank, and text results by question ID. It provides grouped and individual views. See \path{web/frontend/src/pages/form/Result.tsx}:23--153.
+
+\subsection{Administration components}
+
+The admin page reads DELA admin and operator lists. It shows the role table to operators. It loads proxy mappings and displays the DKG proxy table only for admins. See \path{web/frontend/src/pages/admin/Admin.tsx}:24--38 and 69--122.
+
+An admin can add an admin or an operator. A non-admin operator can add only an operator. The modal requires a six-digit SCIPER. The role requests contain \texttt{TargetUserID}. See \path{web/frontend/src/pages/admin/components/AddAdminUserModal.tsx}:21--118 and \path{web/frontend/src/pages/admin/components/RemoveAdminUserModal.tsx}:45--53.
+
+The proxy table supports local create, update, and delete workflows. It uses pagination and modal editors. See \path{web/frontend/src/pages/admin/DKGTable.tsx}:24--179.
+
+\section{Backend routers and controllers}
+\label{sec:web-backend-controllers}
+
+\subsection{Middleware and mounts}
+
+The server installs Morgan logging and sets \texttt{trust proxy} to 1. It then installs sessions, JSON parsing, and URL-encoded parsing. See \path{web/backend/src/Server.ts}:21--40.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Backend route mounts}
+  \label{tab:web-backend-mounts}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.25\textwidth}>{\raggedright\arraybackslash}p{0.32\textwidth}X@{}}
+    \toprule
+    Mount & Source & Responsibility \\
+    \midrule
+    \path{/api/config/proxy} & \path{web/backend/src/Server.ts}:21--40 & Returns the public default proxy configuration. \\
+    \path{/api} & \path{web/backend/src/controllers/authentication.ts} and \path{web/backend/src/controllers/users.ts} & Handles login, identity, logout, and legacy user-policy routes. \\
+    \path{/api/proxies} & \path{web/backend/src/controllers/proxies.ts}:9--119 & Reads and changes LMDB proxy mappings. \\
+    \path{/api/evoting} & \path{web/backend/src/controllers/dela.ts}:17--217 & Signs and relays DELA operations. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The server awaits OAuth initialization before it listens. It uses \path{BACKEND_PORT} or port 5000. An unmatched GET request receives a sanitized 404 response. See \path{web/backend/src/Server.ts}:42--56.
+
+\subsection{DELA relay}
+
+The relay base64url-encodes a JSON payload and hashes it with SHA-256. It signs the hash with the configured Schnorr key pair. See \path{web/backend/src/controllers/dela.ts}:17--43.
+
+The relay normally sends requests to \path{DELA_PROXY_URL}. DKG initialization and setup can select a proxy from \texttt{body.Proxy}. See \path{web/backend/src/controllers/dela.ts}:45--111.
+
+The generic forwarding route requires a session. It adds \texttt{VoterID} for a vote path and \texttt{UserID} for other paths. The \path{/auth/*} route adds \texttt{PerformingUserID}. See \path{web/backend/src/controllers/dela.ts}:173--217.
+
+The authorization controller requires a session and the Casbin permission \texttt{election:create}. It adds an \texttt{election:own} policy for the new form ID. The current handler does not send a response after that operation. See \path{web/backend/src/controllers/dela.ts}:113--127.
+
+The form deletion controller requires a session. It signs the form ID and \texttt{UserId}, then sends the deletion to DELA. See \path{web/backend/src/controllers/dela.ts}:129--171.
+
+\subsection{Legacy user-policy controller}
+
+The current global and form role interfaces use DELA role endpoints. The separate user-policy controller manages Casbin rows but does not provide complete list and removal behavior.
+
+Its list route checks \texttt{roles:list} and returns an empty array. Its add route can add one or many policies. Its vote-grant branch checks \texttt{election:own}. Its remove route checks \texttt{roles:remove} and calls \texttt{next()} without removing a policy. See \path{web/backend/src/controllers/users.ts}:18--78.
+
+\section{Microsoft Entra and development login}
+\label{sec:web-login}
+
+\subsection{Microsoft Entra flow}
+
+Normal login requires four Microsoft Entra variables. Their names appear in \Cref{tab:web-configuration}. The backend performs OpenID Connect discovery during initialization. Development login bypasses this requirement. See \path{web/backend/src/controllers/authentication.ts}:13--38.
+
+The backend creates an authorization URL with authorization-code flow and PKCE S256. It also supports optional nonce handling. The PKCE verifier and nonce variables have module scope. See \path{web/backend/src/controllers/authentication.ts}:46--116.
+
+The frontend requests \path{/api/auth-redirect}. It saves the current path in a two-minute redirect cookie and navigates to the returned URL. See \path{web/frontend/src/pages/session/HandleLogin.tsx}:7--30.
+
+The backend derives the callback route from \path{MS_ENTRA_REDIRECT_URI} with \texttt{redirectUri.split('/api')[1]}. The callback reads the \texttt{uniqueid}, \texttt{family\_name}, and \texttt{given\_name} claims. It populates the session and redirects to \path{/logged}. See \path{web/backend/src/controllers/authentication.ts}:77--116.
+
+The post-login page reads the redirect cookie. It uses the root path when the cookie is absent. It displays a login flash message before navigation. See \path{web/frontend/src/pages/session/Logged.tsx}:15--29.
+
+\subsection{Development login and identity information}
+
+When \path{REACT_APP_DEV_LOGIN} equals \texttt{true}, the frontend uses \path{/api/get_dev_login/:sciper}. Its standard development admin login uses \path{REACT_APP_SCIPER_ADMIN}. The backend requires a six-digit SCIPER. See \path{web/frontend/src/pages/session/HandleLogin.tsx}:7--17 and \path{web/backend/src/controllers/authentication.ts}:119--148.
+
+The development profile menu can display an identity-change control. That control sends a logout request before it starts another development login. See \path{web/frontend/src/layout/components/Profile.tsx}:26--73 and \path{web/frontend/src/layout/components/ChangeIdModal.tsx}:14--43.
+
+GET \path{/api/personal_info} returns HTTP 401 for an anonymous request. For a logged-in request, it returns identity data, login state, and Casbin authorizations. Logout uses POST \path{/api/logout}. See \path{web/backend/src/controllers/authentication.ts}:151--185.
+
+\section{Session handling}
+\label{sec:web-sessions}
+
+The backend stores server-side session state in \path{memorystore}. The store prunes expired entries every 24 hours. The cookie has a one-day maximum age. Session configuration sets \texttt{saveUninitialized} to \texttt{true} and \texttt{resave} to \texttt{false}. See \path{web/backend/src/session.ts}:5--25.
+
+The session configuration reads \path{SESSION_SECRET}. It does not explicitly set the cookie \texttt{secure} or \texttt{sameSite} options. It does not override the Express default for \texttt{httpOnly}. See \path{web/backend/src/session.ts}:16--25.
+
+The \texttt{sciper2sess} map associates a SCIPER with session identifiers. Login and development login add entries. Logout removes entries. A source comment mentions role-change invalidation, but the inspected source does not implement that invalidation. See \path{web/backend/src/session.ts}:5--14 and \path{web/backend/src/controllers/authentication.ts}:77--167.
+
+The navigation component sends the logout request and displays the result as a flash message. It also clears identity fields in the local authentication context. See \path{web/frontend/src/layout/NavBar.tsx}:220--264.
+
+\section{Casbin and DELA role mechanisms}
+\label{sec:web-role-mechanisms}
+
+\begin{important}
+Use separate terms for DELA global roles, DELA form roles, and Casbin policies. The mechanisms store different data. Current interfaces use them in different paths.
+\end{important}
+
+\subsection{DELA global admins and operators}
+
+The frontend calculates the admin flag with this exact condition:
+
+\begin{lstlisting}
+Admins.includes(sciper) || Admins.length === 0
+\end{lstlisting}
+
+It calculates the operator flag with this condition:
+
+\begin{lstlisting}
+isAdmin || Operators.includes(sciper)
+\end{lstlisting}
+
+The calculations appear in \path{web/frontend/src/index.tsx}:262--289. They do not include the login flag. The route guard applies its own login requirement. See \path{web/frontend/src/layout/App.tsx}:33--54.
+
+The add and remove role modals send \texttt{TargetUserID} to the DELA auth endpoints. The backend adds \texttt{PerformingUserID} before it signs those requests. See \path{web/frontend/src/pages/admin/components/AddAdminUserModal.tsx}:56--64 and \path{web/backend/src/controllers/dela.ts}:173--190.
+
+\subsection{DELA form owners and voters}
+
+The frontend calculates form manager status as login plus admin status or ownership. It calculates form voter status as login plus membership in the form Voters array. The exact functions appear in \path{web/frontend/src/utils/auth.ts}:6--21.
+
+The \texttt{setFormAuth} function compares the current SCIPER with each form's \texttt{Voters} and \texttt{Owners} arrays. See \path{web/frontend/src/utils/auth.ts}:23--34.
+
+The owner and voter editor supplies newline-separated SCIPER values. The action hook compares old and new lists and sends the required DELA additions and removals. See \path{web/frontend/src/pages/form/components/ManageUserRoleModal.tsx}:98--140 and \path{web/frontend/src/pages/form/components/utils/useChangeAction.tsx}:330--448.
+
+The frontend role constants are an empty value for None, \texttt{admin}, \texttt{operator}, \texttt{voter}, and \texttt{owner}. See \path{web/frontend/src/types/userRole.ts}:6--14.
+
+\subsection{Casbin policies}
+
+Casbin uses exact subject, object, and action matching. Its model defines no role inheritance or wildcard matcher. See \path{web/backend/src/model.conf}:2--12.
+
+The policy objects are \texttt{roles}, \texttt{proxies}, and \texttt{election}. The actions are \texttt{list}, \texttt{remove}, \texttt{add}, \texttt{put}, \texttt{post}, \texttt{delete}, \texttt{own}, \texttt{create}, and \texttt{vote}. See \path{web/backend/src/authManager.ts}:4--21.
+
+The authentication controller returns a subject-to-action map through \path{/api/personal_info}. The frontend stores that map in its authentication context. See \path{web/backend/src/authManager.ts}:47--95, \path{web/backend/src/controllers/authentication.ts}:172--185, and \path{web/frontend/src/index.tsx}:291--306.
+
+The generic DELA forwarding path does not call Casbin enforcement. The authorization and user-policy controllers do call Casbin for their specific operations. See \path{web/backend/src/controllers/dela.ts}:113--127,197--217 and \path{web/backend/src/controllers/users.ts}:18--78.
+
+The LMDB proxy write middleware also uses DELA admin data instead of the seeded Casbin proxy policies. Its exact behavior appears in \Cref{sec:web-persistent-state}.
+
+\section{PostgreSQL and LMDB state}
+\label{sec:web-persistent-state}
+
+\subsection{PostgreSQL policy state}
+
+Sequelize connects to the PostgreSQL database named \texttt{casbin}. It reads the database host, port, username, and password from environment variables. It loads the Casbin model from \path{web/backend/src/model.conf}. See \path{web/backend/src/authManager.ts}:32--45.
+
+The SQL migration creates the \texttt{casbin\_rule} table. Its columns are \texttt{id}, \texttt{ptype}, and \texttt{v0} through \texttt{v5}. It assigns ownership to \texttt{dvoting} and creates indexes. See \path{web/backend/src/migration.sql}:1--45.
+
+The migration seeds policies for SCIPERs 330383, 330382, 228271, 330361, 175129, 324610, 315822, and 321016. The seed policies cover role administration, proxy writes, and form creation. See \path{web/backend/src/migration.sql}:47--109.
+
+The DELA authorization controller adds form ownership policies. The CLI voter-import command adds rows with the subject, form ID, and \texttt{vote} action. See \path{web/backend/src/controllers/dela.ts}:113--127 and \path{web/backend/src/cli.ts}:70--97.
+
+The table creation uses \texttt{IF NOT EXISTS}. The index and seed statements do not provide equivalent rerun protection. Docker Compose mounts the SQL file as a PostgreSQL initialization script. See \path{web/backend/src/migration.sql}:1--109 and \path{docker-compose/docker-compose.yml}:86--96.
+
+\subsection{LMDB proxy state}
+
+The backend opens LMDB at the path formed by \path{DB_PATH} and the suffix \texttt{proxies}. The mappings associate DELA node addresses with proxy URLs. See \path{web/backend/src/controllers/proxies.ts}:9--33 and \path{web/frontend/src/pages/admin/DKGTable.tsx}:24--179.
+
+Proxy list and get routes are public. POST, PUT, and DELETE routes use the shared write middleware. See \path{web/backend/src/controllers/proxies.ts}:35--119.
+
+The write middleware permits a write when the mapping count is zero. Otherwise, it requires a session and finds the current SCIPER in the DELA Admins list. It obtains that list through the first proxy mapping. See \path{web/backend/src/controllers/proxies.ts}:12--35.
+
+\section{Configuration variables and consumers}
+\label{sec:web-configuration}
+
+The root \path{.env.example}:3--30 collects development values. The backend template appears at \path{web/backend/config.env.template}:3--26. \Cref{tab:web-configuration} identifies actual source consumers and useful documentation differences.
+
+\begin{warning}
+The backend template omits the four Microsoft Entra variables and \path{REACT_APP_DEV_LOGIN}. Normal Entra login requires all four Entra variables. See \path{web/backend/src/controllers/authentication.ts}:13--21.
+\end{warning}
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.66\textwidth}@{}}
+  \caption{Web configuration variables and actual consumers}
+  \label{tab:web-configuration}\\
+  \toprule
+  Variable & Consumer and behavior \\
+  \midrule
+  \endfirsthead
+  \toprule
+  Variable & Consumer and behavior \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{2}{r@{}}{Continued on next page}\\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+  \path{BACKEND_HOST} & The CRA development proxy uses this host for the backend target. See \path{web/frontend/src/setupProxy.js}:3--12. \\
+  \path{BACKEND_PORT} & The CRA development proxy uses this port. The backend listens on this port or port 5000. See \path{web/frontend/src/setupProxy.js}:3--12 and \path{web/backend/src/Server.ts}:49--56. \\
+  \path{DELA_PROXY_URL} & The DELA relay uses this default upstream. The public proxy configuration supplies the same deployment value. Playwright route mocks also read it. See \path{web/backend/src/controllers/dela.ts}:45--111 and \path{web/frontend/tests/mocks/api.ts}:13--75. \\
+  \path{SESSION_SECRET} & Express sessions use this secret. See \path{web/backend/src/session.ts}:16--25. \\
+  \path{PRIVATE_KEY} & The DELA relay uses this private key for request signatures. See \path{web/backend/src/controllers/dela.ts}:17--43. \\
+  \path{PUBLIC_KEY} & The DELA relay uses the public key with its signing identity. Compose also supplies it to DELA workers. See \path{web/backend/src/controllers/dela.ts}:17--43 and \path{docker-compose/docker-compose.yml}:2--55. \\
+  \path{DB_PATH} & The proxy controller prefixes the LMDB \texttt{proxies} path with this value. See \path{web/backend/src/controllers/proxies.ts}:9. \\
+  \path{DATABASE_HOST} & Sequelize uses this PostgreSQL host. See \path{web/backend/src/authManager.ts}:32--45. \\
+  \path{DATABASE_PORT} & Sequelize uses this PostgreSQL port. See \path{web/backend/src/authManager.ts}:32--45. \\
+  \path{DATABASE_USERNAME} & Sequelize uses this database username. Compose also uses it during PostgreSQL initialization. See \path{web/backend/src/authManager.ts}:32--45 and \path{docker-compose/docker-compose.yml}:86--96. \\
+  \path{DATABASE_PASSWORD} & Sequelize uses this database password. Compose also uses it during PostgreSQL initialization. See \path{web/backend/src/authManager.ts}:32--45 and \path{docker-compose/docker-compose.yml}:86--96. \\
+  \path{MS_ENTRA_TENANT_ID} & OAuth initialization uses this tenant identifier. See \path{web/backend/src/controllers/authentication.ts}:13--38. \\
+  \path{MS_ENTRA_CLIENT_ID} & OAuth initialization and authorization URLs use this client identifier. See \path{web/backend/src/controllers/authentication.ts}:13--74. \\
+  \path{MS_ENTRA_CLIENT_SECRET} & OAuth initialization and callback exchange use this client secret. See \path{web/backend/src/controllers/authentication.ts}:13--116. \\
+  \path{MS_ENTRA_REDIRECT_URI} & OAuth initialization uses the full URI. The callback router derives its path from this value. See \path{web/backend/src/controllers/authentication.ts}:13--116. \\
+  \path{REACT_APP_DEV_LOGIN} & The frontend selects development login. The backend skips required Entra configuration when this value is \texttt{true}. See \path{web/frontend/src/pages/session/HandleLogin.tsx}:7--17 and \path{web/backend/src/controllers/authentication.ts}:13--21. \\
+  \path{REACT_APP_SCIPER_ADMIN} & The frontend development admin login uses this SCIPER. The Docker setup script also uses it for initial administration. See \path{web/frontend/src/pages/session/HandleLogin.tsx}:7--17 and \path{scripts/run_docker.sh}:69--98. \\
+  \path{REACT_APP_NOMOCK} & The value \texttt{on} disables automatic MSW startup outside production. See \path{web/frontend/src/index.tsx}:15--20. \\
+  \path{REACT_APP_BLOCKLIST} & Form rows use this list to hide forms from non-managers. See \path{web/frontend/src/pages/form/components/FormRow.tsx}:14--35. \\
+  \path{REACT_APP_VERSION} & The footer displays this version or a localized unknown-value fallback. See \path{web/frontend/src/layout/Footer.tsx}:17--21. \\
+  \path{REACT_APP_BUILD} & The footer displays this build identifier or a localized unknown-value fallback. See \path{web/frontend/src/layout/Footer.tsx}:17--21. \\
+  \path{REACT_APP_BUILD_TIME} & The footer displays this build time or a localized unknown-value fallback. See \path{web/frontend/src/layout/Footer.tsx}:17--21. \\
+  \path{NODE_ENV} & The frontend starts automatic mocks when this value differs from \texttt{production}. The backend development script sets it to \texttt{development}. See \path{web/frontend/src/index.tsx}:15--20 and \path{web/backend/package.json}:7--16. \\
+  \path{HTTPS} & The frontend \texttt{start-https} script sets this value to \texttt{true}. See \path{web/frontend/package.json}:5--15. \\
+  \path{COMPOSE_FILE} & The Docker startup script reads this Compose file selection or assigns its default. See \path{scripts/run_docker.sh}:11--28. \\
+  \path{DELA_PROXY_SUBNET} & Compose uses this value for the DELA proxy network. See \path{docker-compose/docker-compose.yml}:107--112. \\
+  \path{NODEPORT} & Compose uses this value for DELA node ports. See \path{docker-compose/docker-compose.yml}:2--55. \\
+  \path{PROXYPORT} & Compose uses this value for DELA proxy ports. See \path{docker-compose/docker-compose.yml}:2--55. \\
+  \path{FRONT_END_URL} & The current backend source does not read this variable. The backend template retains an older Tequila callback comment. See \path{web/backend/config.env.template}:3--26. \\
+  \path{REACT_APP_RANDOMIZE_VOTE_ID} & The root template and local script contain this value. This inspection found no consumer in current frontend or backend source. See \path{.env.example}:20 and \path{scripts/local_vars.sh}:29. \\
+  \path{REACT_APP_PROXY} & The frontend Dockerfile sets this value. This inspection found no consumer in current frontend source. Proxy bootstrap uses session storage or \path{/api/config/proxy}. See \path{Dockerfiles/Dockerfile.frontend}:1--16 and \path{web/frontend/src/index.tsx}:215--229. \\
+\end{longtable}
+
+The development reverse proxy handles only \path{/api}. It does not define a second \path{/evoting} middleware rule. See \path{web/frontend/src/setupProxy.js}:3--12.
+
+\section{MSW mocks and real services}
+\label{sec:web-mocks}
+
+The default frontend development command starts MSW outside production. Set \path{REACT_APP_NOMOCK=on} to use the real backend. This condition appears in \path{web/frontend/src/index.tsx}:15--20. The documented real-backend command also appears in \path{web/README.md}:13--37.
+
+The browser worker and Node test server use the same MSW handlers. Their entry points are \path{web/frontend/src/mocks/dvotingserver.ts}:1--5 and \path{web/frontend/src/mocks/dvotingproxy.ts}:1--5.
+
+Mock login uses \texttt{sessionStorage.is-authenticated} and \texttt{sessionStorage.id}. Real backend login uses a server-side session and its cookie. These storage mechanisms are independent. See \path{web/frontend/src/mocks/handlers.ts}:55--94 and \path{web/backend/src/session.ts}:5--25.
+
+\begin{note}
+Do not use MSW identity state as a description of real sessions. MSW runs in the development browser or test process. The real backend stores sessions in memorystore.
+\end{note}
+
+The mock data creates three forms in Initial, ResultAvailable, and Open states. It also creates DKG state, results, role data, and proxy mappings. The handlers simulate form mutations, voting, DKG transitions, transactions, logout, and proxy changes. See \path{web/frontend/src/mocks/setupMockForms.ts}:21--114 and \path{web/frontend/src/mocks/handlers.ts}:30--470.
+
+The mock form-creation response contains a status and token but no form ID. The real form editor expects a form ID after transaction completion. Include this difference when you change the creation flow. See \path{web/frontend/src/mocks/handlers.ts}:96--207 and \path{web/frontend/src/pages/form/components/FormForm.tsx}:91--140.
+
+Playwright uses browser route interception and JSON fixtures. Those tests do not require a real backend or DELA network. Their DKG and form routes appear in \path{web/frontend/tests/mocks/api.ts}:13--150 and \path{web/frontend/tests/mocks/evoting.ts}:8--131.
+
+\section{Maintenance notes for older documentation}
+\label{sec:web-stale-documentation}
+
+Current source differs from several older documents. Use the source references in this chapter for current behavior.
+
+\begin{itemize}
+  \item \path{docs/frontend_doc.md}:7--12 documents separate \path{/evoting/*} and \path{/api/*} development proxy rules. Current \path{web/frontend/src/setupProxy.js}:3--12 handles only \path{/api}.
+  \item \path{docs/frontend_doc.md}:15--145 describes Tequila and older session endpoints. Current \path{web/backend/src/controllers/authentication.ts}:13--185 implements Microsoft Entra and development login.
+  \item \path{docs/frontend_doc.md}:147--214 describes older user-rights and role APIs. Current role interfaces use DELA auth routes, while \path{web/backend/src/controllers/users.ts}:18--78 contains incomplete Casbin list and removal behavior.
+  \item \path{web/README.md}:39--42 names \path{web/frontend/src/components/_test_} as a unit-test location. That directory is absent in this snapshot.
+  \item \path{web/backend/README.md}:3--21 names an old database environment location under \path{src/.env}. The current start script loads \path{web/backend/config.env}. See \path{web/backend/package.json}:7--16.
+  \item Root \path{README.md}:471--479 and \path{Dockerfiles/Dockerfile.frontend}:1--16 mention \path{REACT_APP_PROXY}. Current proxy bootstrap does not read that variable. See \path{web/frontend/src/index.tsx}:215--229.
+\end{itemize}

@@ -1,0 +1,176 @@
+\chapter{System Architecture}
+\label{chap:explanation-architecture}
+
+The system has three application levels. The React application runs in the browser. The Express application supplies sessions, policy storage, proxy mappings, and request signing. Each Go node stores chain state and executes the native contract with its operational services.
+
+This chapter explains the component boundaries. It does not explain DKG or shuffle protocols. \Cref{chap:reference-core,chap:reference-api,chap:reference-web} give the exact interfaces.
+
+\section{Application Topology}
+
+\Cref{fig:application-topology} shows the current communication paths. Solid arrows identify ordinary application calls. The diagram does not imply that every browser request takes every path.
+
+\begin{figure}[htbp]
+\centering
+\small
+\begin{tikzpicture}[
+  node distance=12mm and 18mm,
+  every node/.style={font=\small},
+  boundary/.style={draw=black!35,dashed,rounded corners,inner sep=4mm}
+]
+  \node[component,minimum width=28mm] (browser) {Browser};
+  \node[component,minimum width=34mm,below=of browser] (frontend) {React application};
+  \node[component,minimum width=37mm,below left=15mm and 15mm of frontend] (backend) {Express backend};
+  \node[component,minimum width=37mm,below right=15mm and 15mm of frontend] (proxy) {DELA HTTP proxy};
+  \node[component,minimum width=40mm,below=19mm of proxy] (nodes) {Four Go nodes\\in the standard environments};
+  \node[store,below left=14mm and 0mm of backend] (postgres) {PostgreSQL\\Casbin rules};
+  \node[store,below=14mm of backend] (lmdb) {LMDB\\proxy mappings};
+
+  \node[boundary,fit=(frontend)(backend)(postgres)(lmdb),label=below:{Web application}] (webbox) {};
+  \node[boundary,fit=(proxy)(nodes),label=below:{Node-side interfaces and execution}] (delabox) {};
+
+  \draw[flow] (browser) -- node[right,font=\scriptsize]{loads and uses} (frontend);
+  \draw[flow] (frontend) -- node[above,font=\scriptsize,sloped]{session and mutations} (backend);
+  \draw[flow] (frontend) -- node[above,font=\scriptsize,sloped]{public reads and polling} (proxy);
+  \draw[flow] (backend) -- node[above,font=\scriptsize,sloped]{identity added\\signed relay} (proxy);
+  \draw[flow] (proxy) -- node[right,font=\scriptsize]{HTTP handlers} (nodes);
+  \draw[flow] (backend) -- (postgres);
+  \draw[flow] (backend) -- (lmdb);
+\end{tikzpicture}
+\caption{Application topology and separate browser paths}
+\label{fig:application-topology}
+\end{figure}
+
+The frontend obtains form data directly from DELA for public reads. It sends most mutations through Express. The backend adds the authenticated identity and creates the direct signed request. The frontend can read the resulting form state directly during polling. See \path{web/frontend/src/components/utils/useForm.tsx}:10--61 and \path{web/backend/src/controllers/dela.ts}:173--217.
+
+The default Compose configuration starts four Go nodes. It also starts the frontend, backend, and PostgreSQL. It mounts the backend LMDB directory as a volume. The web ports bind to the host loopback interface. See \path{docker-compose/docker-compose.yml}:10--105.
+
+The four-node deployment is a property of the standard environments. It is not the native contract's only possible roster. Go integration tests also declare five-node and ten-node scenarios. See \Cref{tab:go-integration-tests}.
+
+\subsection{Why Direct Reads and Relayed Mutations Coexist}
+
+The public form and role read handlers do not require a signed request envelope. The React application can call them without Express. Operational POST and PUT requests require signed payloads. The backend already has the session identity and configured signing key.
+
+This boundary creates two maintenance tasks for each interface change:
+
+\begin{itemize}
+  \item Update the direct DELA DTO, handler, and read response.
+  \item Update the browser relay and identity behavior when Express carries the operation.
+\end{itemize}
+
+A session check in Express does not replace a contract permission check. The contract evaluates command authorization during execution. React route guards also remain separate from both mechanisms.
+
+\section{Go Node Composition}
+
+The main executable constructs one DELA application from controllers. Each controller resolves dependencies through the injector. The native contract and services do not form separate executables. See \path{cli/dvoting/mod.go}:54--98.
+
+\Cref{fig:node-composition} groups those dependencies by responsibility. It simplifies the injection graph to show maintenance boundaries. The exact construction list and startup sequence remain in \Cref{chap:reference-core}.
+
+\begin{figure}[htbp]
+\centering
+\small
+\begin{tikzpicture}[
+  node distance=9mm and 10mm,
+  group/.style={draw=black!35,dashed,rounded corners,inner sep=3mm}
+]
+  \node[component] (mino) {minogrpc\\networking};
+  \node[component,right=of mino] (ordering) {CoSiPBFT\\ordering};
+  \node[component,right=of ordering] (pool) {Signed transaction\\manager and pool};
+  \node[component,right=of pool] (access) {DARC\\access control};
+
+  \node[component,below left=14mm and 7mm of ordering] (dkg) {Pedersen DKG\\per-form actors};
+  \node[component,below right=14mm and 7mm of ordering] (shuffle) {Neff shuffle\\service and actor};
+  \coordinate (servicesmid) at ($(dkg.south)!0.5!(shuffle.south)$);
+  \node[component,below=16mm of servicesmid,minimum width=45mm] (contract) {Native evoting contract};
+
+  \node[component,below left=15mm and 0mm of contract] (http) {HTTP proxy\\and route handlers};
+  \node[component,below right=15mm and 0mm of contract] (metrics) {Prometheus\\exposition};
+  \node[store,below=16mm of contract] (disk) {Chain, form, role,\\ballot-block, and DKG state};
+
+  \node[group,fit=(mino)(ordering)(pool)(access),label=above:{DELA execution and communication}] (delagroup) {};
+  \node[group,fit=(dkg)(shuffle)(contract),label=below:{D-Voting execution and operational services}] (appgroup) {};
+
+  \draw[flow] (dkg) -- node[above,font=\scriptsize,sloped]{registers} (contract);
+  \draw[flow] (ordering) -- (contract);
+  \draw[flow] (pool) -- (contract);
+  \draw[flow] (access) -- (contract);
+  \draw[flow] (dkg) -- (shuffle);
+  \draw[flow] (contract) -- (disk);
+  \draw[flow] (dkg) -- (disk);
+  \draw[flow] (http) -- node[above,font=\scriptsize,sloped]{submits commands} (contract);
+  \draw[dashedflow] (contract) -- node[above,font=\scriptsize,sloped]{updates gauges} (metrics);
+\end{tikzpicture}
+\caption{Simplified Go node composition}
+\label{fig:node-composition}
+\end{figure}
+
+The diagram does not make DKG depend on shuffle in general. The arrow identifies the operational order for public-share computation. DKG participants require shuffled form data during that later operation. DKG actor setup starts before the form opens.
+
+DARC access and application roles both matter. Contract execution first applies DARC matching. It then applies command-specific permissions. Global admins, global operators, form owners, form voters, and roster node keys are not interchangeable.
+
+\section{Startup and Initialization Order}
+
+Ordinary startup and one-time network setup are different tasks. Ordinary startup constructs components and restores persisted state. Network setup creates the chain and adds roster members. Post-install initializes the shuffle actor and registers HTTP handlers.
+
+\Cref{fig:startup-order} shows enabled post-install work after ordinary component startup. This order satisfies the shuffle actor dependency used by e-voting HTTP registration.
+
+\begin{figure}[htbp]
+\centering
+\small
+\begin{tikzpicture}[node distance=8mm]
+  \node[terminal,minimum width=93mm] (ordinary) {Construct controllers and restore node state};
+  \node[component,minimum width=93mm,below=of ordinary] (dkgstart) {Construct Pedersen DKG and register the native contract};
+  \node[component,minimum width=93mm,below=of dkgstart] (shuffleinit) {Post-install initializes and injects the shuffle actor};
+  \node[component,minimum width=93mm,below=of shuffleinit] (proxystart) {Start and inject the HTTP proxy};
+  \node[component,minimum width=93mm,below=of proxystart] (routes) {Register e-voting, DKG, and shuffle handlers in that order};
+  \node[terminal,minimum width=93mm,below=of routes] (metricsstart) {Start metrics at \texttt{/metrics}};
+
+  \draw[flow] (ordinary) -- (dkgstart);
+  \draw[flow] (dkgstart) -- (shuffleinit);
+  \draw[flow] (shuffleinit) -- (proxystart);
+  \draw[flow] (proxystart) -- (routes);
+  \draw[flow] (routes) -- (metricsstart);
+\end{tikzpicture}
+\caption{Enabled post-install initialization order}
+\label{fig:startup-order}
+\end{figure}
+
+The implementation appears in \path{cli/postinstall/mod.go}:64--177. The DKG controller registers the contract in \path{services/dkg/pedersen/controller/mod.go}:80--163.
+
+Post-install does not initialize each form's DKG actors. Clients initialize participating actors for a form after its creation. One participant starts setup after the participants listen. The open-form command then obtains the public key.
+
+Similarly, post-install creates one node-wide shuffle actor. Participants later initialize the shuffle service before one actor requests a form shuffle. The node-wide actor and per-form DKG actors have different lifetimes.
+
+\section{Persistent State Topology}
+
+The node uses several logical data groups inside its persistent environment:
+
+\begin{description}[style=nextline]
+  \item[Chain storage] Includes genesis and block stores used by ordering.
+  \item[Form storage] Includes the main form value and the form-ID metadata collection.
+  \item[Role storage] Includes admin and operator list values. Form owner and voter arrays remain in each form.
+  \item[Ballot-block storage] Includes Suffragia values referenced by the form.
+  \item[DKG actor storage] Includes actor data in the \texttt{dkgmap} bucket.
+\end{description}
+
+The standard Compose environment places each node's \path{/data} directory in a separate named volume. The backend stores proxy mappings in \texttt{backend-data}. PostgreSQL stores Casbin rules in \texttt{postgres-data}. See \path{docker-compose/docker-compose.yml}:21--105.
+
+These stores have different lifetimes. An Express backend restart clears its in-memory sessions. It does not by itself clear LMDB or PostgreSQL. A node restart restores DKG actor data, but the current code does not persist the actor status field. See \Cref{sec:web-sessions,chap:reference-core}.
+
+Form deletion does not provide general storage retirement. It removes the main form value and metadata ID. It does not explicitly delete ballot blocks, DKG actor data, or metric label series. Include those objects before you implement complete cleanup.
+
+\section{Operational Observation Points}
+
+Maintainers can inspect different levels without treating them as equivalent:
+
+\begin{itemize}
+  \item Container or host logs report process behavior.
+  \item The GET response for a DKG actor reports its current actor status and embedded error object.
+  \item Form GET responses report contract state.
+  \item Transaction polling reports transaction inclusion or rejection.
+  \item Prometheus exposes selected collectors at \texttt{/metrics}.
+  \item Express personal information reports login state and Casbin authorizations.
+\end{itemize}
+
+The source contains operational boundaries at these levels. DKG setup returns before completion. Public-share computation is synchronous. Some services log send failures without returning them. Post-install discards the metrics startup error. Use the specific status and log source for each diagnosis.
+
+The shared collector list also omits the DKG status gauge. A missing \texttt{dvoting\_dkg\_status} series does not prove that the actor has no status. The current DKG GET interface remains the actor-status source.

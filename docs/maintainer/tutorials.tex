@@ -1,0 +1,179 @@
+\chapter{Create a Fresh Docker Compose Development Environment}
+
+This chapter guides you through the first startup of the containerized development environment. You will prepare the configuration. You will initialize a four-node network. You will inspect the registered proxies. You will also learn why a routine restart uses a different procedure.
+
+The Docker helper supports Linux only. It requires the repository root as its working directory. The script defines these restrictions at \path{scripts/run_docker.sh}, lines 3--9.
+
+\section{Understand the First-Startup Sequence}
+
+The default helper command performs more than container startup. It builds the images. It starts the services. It initializes DELA. It registers the node proxies. Development login also enables the development administrator setup.
+
+The helper uses fixed waits between some phases. It waits 16 seconds before DELA initialization. With development login enabled, it waits 100 seconds before it registers the remaining proxies. See \path{scripts/run_docker.sh}, lines 19--22 and 130--146.
+
+\begin{important}
+DELA initialization is a one-time operation for a network. Do not use the default helper command for a routine restart. \path{README.docker.md}, lines 35--39, states that \texttt{init\_dela} must run exactly once.
+\end{important}
+
+\section{Prepare the Linux Host}
+
+You need these prerequisites:
+\begin{itemize}
+  \item A Linux host.
+  \item Docker with the Docker Compose command.
+  \item A local checkout of this repository.
+  \item A shell that can run the Bash helper scripts.
+\end{itemize}
+
+Open a shell in the repository root. The helper checks this location before it reads the configuration.
+
+The helper reads \path{.env}. It selects \path{docker-compose/docker-compose.yml} when \texttt{COMPOSE\_FILE} has no value. It also copies \path{.env.example} to \path{.env} when that file is absent. See \path{scripts/run_docker.sh}, lines 11--16.
+
+For a new checkout, create the configuration explicitly:
+\begin{lstlisting}[language=bash]
+cp .env.example .env
+\end{lstlisting}
+
+Skip this copy when \path{.env} already exists. Review the new file before startup. The example configuration enables development login and sets a development administrator. It also supplies the frontend URL and the Compose file location. See \path{.env.example}, lines 3--23.
+
+Keep these preparation points in view:
+\begin{itemize}
+  \item \texttt{FRONT\_END\_URL} defines the browser entry point used by the helper.
+  \item \texttt{COMPOSE\_FILE} selects the Compose file.
+  \item \texttt{REACT\_APP\_DEV\_LOGIN=true} enables the development-login branch in the helper.
+  \item \texttt{REACT\_APP\_SCIPER\_ADMIN} selects the development administrator identifier.
+\end{itemize}
+
+\begin{note}
+The example file contains demonstration values. Its header prohibits their use for a production deployment or on public ports. This chapter covers only a local development environment. See \path{.env.example}, lines 1--2.
+\end{note}
+
+\section{Initialize the Environment}
+
+Use this procedure only for a fresh network. Return to the repository root if you changed directory.
+
+\begin{important}
+The next command runs the one-time DELA initialization. It also creates the initial proxy mappings. Do not repeat it to start existing services.
+\end{important}
+
+\begin{lstlisting}[language=bash]
+./scripts/run_docker.sh
+\end{lstlisting}
+
+Follow the output through these phases:
+\begin{enumerate}
+  \item Wait for the image build and container startup to finish.
+  \item Wait for the DELA initialization commands to finish.
+  \item Let the helper register the first proxy.
+  \item Let the helper configure development login and the administrator when development login is enabled.
+  \item Wait for the helper to register the remaining three proxies.
+\end{enumerate}
+
+The first proxy maps \texttt{dela-worker-0} to the configured proxy URL. The remaining loop maps workers 1 through 3. These operations appear in \path{scripts/run_docker.sh}, lines 81--84 and 94--98.
+
+The executable subcommands use the names \texttt{first\_proxy}, \texttt{add\_admin}, and \texttt{other\_proxies}. Some prose in \path{README.docker.md} uses different phase names. Use the names in the script when you invoke a subcommand directly. See \path{scripts/run_docker.sh}, lines 100--128.
+
+\subsection{Handle Startup Without Development Login}
+
+The default helper takes a different branch when development login is disabled. It asks you to open the frontend. It also asks you to authenticate with Microsoft Entra. It then directs you to the admin page for the remaining proxy configuration. See \path{scripts/run_docker.sh}, lines 142--144.
+
+Open the printed frontend URL. Complete the configured sign-in flow. Open \path{/admin}. Inspect the available proxy controls before you add a mapping.
+
+\section{Inspect the Expected Access Points}
+
+The default Compose file publishes the web services on the loopback interface. It assigns the following access points:
+
+\begin{longtable}{p{0.25\linewidth}p{0.34\linewidth}p{0.30\linewidth}}
+\toprule
+Component & Access point & Source \\
+\midrule
+\endfirsthead
+\toprule
+Component & Access point & Source \\
+\midrule
+\endhead
+Frontend & \url{http://127.0.0.1:3000} & \path{docker-compose/docker-compose.yml}, lines 57--67 \\
+Backend & \url{http://127.0.0.1:5000} & \path{docker-compose/docker-compose.yml}, lines 69--84 \\
+Form list & \url{http://127.0.0.1:3000/form/index} & \path{web/frontend/src/Routes.ts}, lines 8--11 \\
+Admin page & \url{http://127.0.0.1:3000/admin} & \path{web/frontend/src/Routes.ts}, line 5 \\
+\bottomrule
+\end{longtable}
+
+Open the frontend first. Authenticate with the method selected in \path{.env}. Open the admin page with an administrator account. The admin page retrieves proxy mappings only for an administrator. See \path{web/frontend/src/pages/admin/Admin.tsx}, lines 24--38.
+
+Inspect the four node-to-proxy mappings. Their presence confirms that the default helper completed its proxy-registration phase. This check does not replace the form-lifecycle checks in the how-to guide.
+
+\section{Restart Without Reinitializing}
+
+A routine restart must preserve the named volumes. It must not run DELA initialization again.
+
+Load the same Compose selection in the repository root:
+\begin{lstlisting}[language=bash]
+source .env
+docker compose stop
+docker compose up -d
+\end{lstlisting}
+
+The \texttt{stop} command stops the services without removing their volumes. The \texttt{up -d} command starts the selected services again. This procedure does not invoke \path{scripts/run_docker.sh}.
+
+Use this direct Compose procedure for later stops and starts. \path{README.docker.md}, lines 41--54, separates ordinary Compose operations from the destructive teardown helper.
+
+\section{Remove the Environment When It Is Disposable}
+
+Perform this cleanup only when you no longer need the development state. The teardown helper is not a stop command.
+
+\begin{warning}
+The next command deletes \path{cookies.txt}. It removes the Compose containers and their attached volumes. This action deletes the node data, backend data, and PostgreSQL data stored in those volumes. It also removes the three local D-Voting images named in the helper. See \path{scripts/run_docker.sh}, lines 24--28.
+\end{warning}
+
+\begin{lstlisting}[language=bash]
+./scripts/run_docker.sh teardown
+\end{lstlisting}
+
+Use the first-startup procedure if you later need a new environment. That procedure will initialize a new network.
+
+\chapter{Explore the Mocked Frontend}
+
+This chapter starts only the React development server. Mock Service Worker handles its API requests in this mode. You do not need a backend, PostgreSQL, or a node network for this exploration.
+
+The frontend startup condition appears in \path{web/frontend/src/index.tsx}, lines 15--20. Mocks start outside production when \texttt{REACT\_APP\_NOMOCK} is not exactly \texttt{on}.
+
+\section{Prepare the Frontend}
+
+Install Node.js and npm on the host. The source does not provide one consistent host Node.js version:
+\begin{itemize}
+  \item \path{web/README.md}, line 13, names Node.js 17.5.0.
+  \item \path{scripts/run_local.sh}, lines 17--25, selects Node.js 16.20.2 for the host-based helper.
+  \item The web lint workflows select Node.js 16.
+  \item The release workflow selects Node.js 18.
+  \item The web container builds use Node.js 20.
+\end{itemize}
+
+\begin{important}
+Do not treat one of these versions as a common host requirement. This tutorial follows the frontend workflow in \path{web/README.md}, lines 21--30. Check dependency errors against the version used by your shell.
+\end{important}
+
+Use these commands from the repository root:
+\begin{lstlisting}[language=bash]
+cd web/frontend
+npm install
+\end{lstlisting}
+
+Ensure that your shell does not set \texttt{REACT\_APP\_NOMOCK=on}. That value selects communication with a real backend instead of the mocked server. See \path{web/README.md}, lines 32--37.
+
+\section{Start and Explore the Interface}
+
+Start the development server from \path{web/frontend}:
+\begin{lstlisting}[language=bash]
+npm start
+\end{lstlisting}
+
+Open \url{http://127.0.0.1:3000}. Use the navigation to inspect the form pages and the other available screens. The route declarations in \path{web/frontend/src/Routes.ts}, lines 5--14, and \path{web/frontend/src/layout/App.tsx}, lines 66--107, identify the implemented page locations.
+
+Useful routes include:
+\begin{itemize}
+  \item \path{/form/index} for the form list.
+  \item \path{/form/create} for the creation page when the mocked user has the required role.
+  \item \path{/admin} for the administration page when the mocked user has the required role.
+\end{itemize}
+
+This exploration demonstrates frontend rendering and navigation. It does not demonstrate blockchain initialization or a real form lifecycle. Use the Docker Compose tutorial or the host-based how-to guide for those tasks.

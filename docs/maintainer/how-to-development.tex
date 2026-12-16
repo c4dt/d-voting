@@ -1,0 +1,239 @@
+\chapter{Prepare a Development Change}
+
+Use this chapter after you create a development environment. Use the tutorials for first initialization. Use the operations guides to restart or reset an environment. This chapter describes source changes and local checks. It does not describe deployment.
+
+\section{Select the Tool Versions}
+
+Read \path{go.mod}:1--8 before you select a Go toolchain. The module declares Go 1.25.0. It also replaces the DELA and DELA Apps modules with C4DT forks. Keep those replacement directives when you change dependencies.
+
+The host helper selects Go 1.21.0 in \path{scripts/run_local.sh}:17--21. This value differs from the module requirement. Use the module requirement for direct Go development. Record that difference when you change the helper or the module requirement.
+
+Several files specify Node.js versions:
+
+\begin{itemize}
+  \item Host scripting selects Node.js 16.20.2 in \path{scripts/run_local.sh}:26--31.
+  \item Web lint workflows use Node.js 16 in \path{.github/workflows/web_frontend_lint.yml}:17--29 and \path{.github/workflows/web_backend_lint.yml}:18--32.
+  \item Release workflows use Node.js 18 in \path{.github/workflows/releases.yml}:46--77 and 98--138.
+  \item Web Dockerfiles use Node.js 20 base images in \path{Dockerfiles/Dockerfile.frontend}:1 and \path{Dockerfiles/Dockerfile.backend}:1.
+\end{itemize}
+
+These declarations do not form one verified support matrix. Select the version used by the environment that you maintain. Test other versions before you declare support for them.
+
+\section{Install Web Dependencies}
+
+Use a separate package installation for each web application.
+
+\begin{enumerate}
+  \item Open a terminal at the repository root.
+  \item Run the following commands for the frontend:
+\begin{lstlisting}[language=bash]
+cd web/frontend
+npm install
+\end{lstlisting}
+  \item Return to the repository root.
+  \item Run the following commands for the backend:
+\begin{lstlisting}[language=bash]
+cd web/backend
+npm install
+cp config.env.template config.env
+\end{lstlisting}
+  \item Complete \path{config.env} for the selected login mode.
+  \item Review the generated lockfile changes before you commit them.
+\end{enumerate}
+
+The copy command creates local configuration. It does not supply every current authentication variable. See \Cref{sec:web-login,sec:web-configuration}.
+
+Do not run \texttt{npm test} as a backend health check. That command intentionally prints an error and exits with status 1. See \path{web/backend/package.json}:7--16.
+
+\chapter{Change and Check Go Code}
+
+\section{Locate the Change Boundary}
+
+Use the component map in \Cref{chap:reference-core}. Start with these locations:
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}p{0.60\textwidth}@{}}
+\toprule
+Change & Primary source locations \\
+\midrule
+\endfirsthead
+\toprule
+Change & Primary source locations \\
+\midrule
+\endhead
+Node command or dependency injection & \path{cli/dvoting/}, \path{cli/cosipbftcontroller/}, and \path{cli/postinstall/} \\
+Contract command or form state & \path{contracts/evoting/} \\
+Direct HTTP request or response & \path{proxy/} and the relevant service controller \\
+DKG actor operations & \path{services/dkg/pedersen/} \\
+Shuffle actor operations & \path{services/shuffle/neff/} \\
+Prometheus collector or metrics command & \path{metrics/} \\
+Multi-node behavior & \path{integration/} \\
+\bottomrule
+\end{longtable}
+
+Read the command type before you edit a handler. Inspect its authorization check and status guards. Inspect its storage effects. Update the matching DTO and client when its interface changes.
+
+Errors use \path{golang.org/x/xerrors} in existing Go code. Follow the local wrapping pattern. Exported symbols need comments that satisfy the custom checks.
+
+\section{Format and Check a Focused Package}
+
+Run these commands from the repository root:
+
+\begin{enumerate}
+  \item Format the Go files that you changed.
+\begin{lstlisting}[language=bash]
+gofmt -w path/to/changed_file.go
+\end{lstlisting}
+  \item Run the tests for the changed package.
+\begin{lstlisting}[language=bash]
+go test ./path/to/package
+\end{lstlisting}
+  \item Inspect changes to \path{go.mod} and \path{go.sum}.
+  \item Run the full non-integration check before you submit the change.
+\begin{lstlisting}[language=bash]
+make check
+\end{lstlisting}
+\end{enumerate}
+
+The \texttt{check} target runs lint, custom vet checks, and non-integration tests. The lint target installs staticcheck v0.7.0. It also runs \texttt{go mod tidy}. The vet target installs the local \texttt{mcheck} tool. These commands can access the network and change module files. See \path{Makefile}:6--24.
+
+Do not replace the non-integration test expression with \texttt{go test ./...} in a routine unit-test procedure. That broader pattern also selects the integration package.
+
+\section{Run the Main Integration Scenario}
+
+Use a host that can run the multi-node Go test. Run the same selection as the main integration workflow:
+
+\begin{lstlisting}[language=bash]
+go test -timeout 10m -run TestIntegration ./integration/...
+\end{lstlisting}
+
+This test starts local node processes. Reserve a longer maintenance interval than a unit-test run. Keep the explicit timeout. See \path{.github/workflows/go_integration_tests.yml}:9--23.
+
+The Makefile also has a \texttt{test\_integration} target with a 50-second timeout. That target is not the command used by the main integration workflow. See \path{Makefile}:23--24.
+
+\section{Change a Direct Proxy Route}
+
+Apply this procedure when you add or change a direct DELA route:
+
+\begin{enumerate}
+  \item Update the DTO in the relevant \path{proxy/types/} file.
+  \item Update signature decoding in the handler when the operation uses POST or PUT.
+  \item Update authorization and contract-state checks.
+  \item Register the method and path in the relevant controller action.
+  \item Register OPTIONS only when the new handler needs that behavior.
+  \item Set handler CORS headers explicitly when the route needs them.
+  \item Preserve the response type and HTTP status used by existing clients.
+  \item Update the Express relay when browser clients use the route.
+  \item Update transaction polling when the response contains a token.
+  \item Add focused tests for valid requests and rejected requests.
+\end{enumerate}
+
+Do not apply the ordinary signed envelope to GET, DELETE, or OPTIONS. Form deletion has a separate signing procedure. See \Cref{chap:reference-api}.
+
+Do not describe initial HTTP success as contract acceptance for transaction routes. Submission and inclusion are separate events. See \Cref{sec:api-transactions}.
+
+\chapter{Change and Check Web Code}
+
+\section{Choose Mocked or Connected Development}
+
+Start the frontend alone when the task does not need real services:
+
+\begin{lstlisting}[language=bash]
+cd web/frontend
+npm start
+\end{lstlisting}
+
+MSW starts outside production unless \texttt{REACT\_APP\_NOMOCK=on}. Mocks can exercise the UI without Express, PostgreSQL, or DELA. They do not reproduce every real response. See \Cref{sec:web-mocks}.
+
+Start the connected development environment when the task crosses an application boundary:
+
+\begin{lstlisting}[language=bash]
+cd web/frontend
+REACT_APP_NOMOCK=on npm start
+\end{lstlisting}
+
+This setting disables automatic mocks. It does not start the real backend. It does not initialize DELA or PostgreSQL. It does not create proxy mappings or roles. Use the environment procedures before this command.
+
+Start the backend separately when it does not already run:
+
+\begin{lstlisting}[language=bash]
+cd web/backend
+npm run start-dev
+\end{lstlisting}
+
+The development script expects \path{web/backend/config.env}. See \path{web/backend/package.json}:7--16.
+
+\section{Check Browser Route and Authorization Changes}
+
+Identify all applicable boundaries before you change a page:
+
+\begin{enumerate}
+  \item Inspect the route table in \path{web/frontend/src/layout/App.tsx}.
+  \item Inspect the authentication context in \path{web/frontend/src/index.tsx}.
+  \item Inspect DELA role checks in the form utilities.
+  \item Inspect backend session and Casbin checks when the page calls Express.
+  \item Inspect direct DELA authorization when the page changes form state.
+  \item Update anonymous, operator, owner, and voter test cases.
+\end{enumerate}
+
+React route guards control rendering. They are not server-side authorization boundaries. DELA global roles, DELA form roles, and Casbin policies remain separate. See \Cref{sec:web-role-mechanisms}.
+
+Update the public-read and backend-mutation paths independently. A change to one path does not automatically update the other path.
+
+\section{Change Browser Ballot Encoding}
+
+Read the form configuration types and ballot components before you change an answer type. Read \path{docs/ballot_encoding.md} for the plaintext notation. Then compare each rule with the Go decoder.
+
+Apply these checks:
+
+\begin{enumerate}
+  \item Preserve question identifiers and answer separators.
+  \item Check select, rank, and text limits against the Go parser.
+  \item Keep ballot padding compatible with the configured ballot size.
+  \item Keep chunk sizes at or below 29 bytes.
+  \item Create one encrypted pair for each chunk.
+  \item Test unanswered answers and maximum-length answers.
+  \item Test a form with a different configuration.
+\end{enumerate}
+
+Code remains authoritative where the older ballot document differs. In particular, inspect rank limits in the current Go types before you document an accepted range.
+
+\section{Run Web Static Checks}
+
+Run frontend checks with these commands:
+
+\begin{lstlisting}[language=bash]
+cd web/frontend
+npm run eslint
+npm run prettier-check
+\end{lstlisting}
+
+Run backend checks with these commands:
+
+\begin{lstlisting}[language=bash]
+cd web/backend
+npm run eslint
+npm run prettier-check
+\end{lstlisting}
+
+Use the corresponding \texttt{eslint-fix} and \texttt{prettier} scripts only when you intend to change files. Review automatic edits before you run tests. The frontend formatting scripts target \path{src/}. The backend formatting scripts target the package tree. See both package manifests.
+
+\section{Update Configuration Documentation}
+
+Use this procedure for a new environment variable:
+
+\begin{enumerate}
+  \item Add a source consumer for the value.
+  \item Add the variable to each environment template that needs it.
+  \item Pass the variable through each applicable container or process configuration.
+  \item Identify build-time and runtime consumers separately.
+  \item Document absent consumers instead of inferring behavior from the variable name.
+  \item Update \Cref{tab:web-configuration} and the relevant setup procedure.
+\end{enumerate}
+
+Do not add example secrets to production instructions. The root example file warns against production and public-port use. See \path{.env.example}:1--2.
+
+\section{Prepare the Change for Review}
+
+Use a branch name related to its issue. Use a short imperative commit message. Follow the request template in \path{.github/pull_request_template.md}. Link the related issue. Describe source changes and executed checks separately.
+
+Update \path{README.md} and \path{AGENTS.md} when commands, layout, or conventions change. Keep this manual synchronized with the implementation. Treat older API and frontend documents as legacy where \Cref{sec:api-doc-differences,sec:web-stale-documentation} identifies a conflict.
